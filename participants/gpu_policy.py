@@ -7,6 +7,8 @@ import numpy as np
 
 from simulation.grand_prix.policy import Action, Observation, OPPONENT_SLOTS
 
+from .tyre_strategy import choose_pit_compound, choose_starting_tyre as default_starting_tyre, recommend_pit_action
+
 CHECKPOINT = "grand-prix.weights.npz"
 LEGACY_IMAGE_SHAPE = (60, 80, 3)
 IMAGE_SHAPE = (240, 320, 3)
@@ -158,6 +160,9 @@ class Driver:
                             + self.weights["fc.bias"], 0)
         return np.einsum("ij,j->i", self.weights["output.weight"], hidden) + self.weights["output.bias"]
 
+    def choose_starting_tyre(self, race_info: dict) -> str:
+        return default_starting_tyre(race_info)
+
     def drive(self, observation: Observation) -> Action:
         situation = observation.situation
         state = observation.car_state
@@ -169,6 +174,20 @@ class Driver:
         )
         steer, speed, pit = self.predict(observation_image(observation.frame, previous, self.image_shape, self.version),
                                         features)
+        pit_request = bool(pit > 0 and situation and situation.pit_window_open
+                           and not situation.mandatory_stop_served)
+        pit_compound = None
+        if situation is not None and situation.pit_window_open:
+            if pit_request:
+                pit_compound = choose_pit_compound(
+                    current_compound=getattr(situation, "tyre_compound", "medium"),
+                    compounds_used=tuple(getattr(situation, "compounds_used", ())),
+                    remaining_laps=max(1, situation.total_laps - situation.lap),
+                    track_degradation=float(getattr(situation, "track_degradation", 1.0)),
+                    total_laps=situation.total_laps,
+                    two_compound_satisfied=bool(getattr(situation, "two_compound_satisfied", False)),
+                )
+            else:
+                pit_request, pit_compound = recommend_pit_action(observation)
         return Action(float(np.clip(steer, -1, 1)) * 0.4, float(np.clip(speed, 0, 1)) * 8,
-                      bool(pit > 0 and situation and situation.pit_window_open
-                           and not situation.mandatory_stop_served))
+                      pit_request, pit_compound)
