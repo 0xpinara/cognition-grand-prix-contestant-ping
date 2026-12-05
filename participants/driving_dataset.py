@@ -272,6 +272,7 @@ def _save_shard(
     metadata: dict[str, Any],
     curvature_per_m: list[float] | None = None,
     traffic_labels: dict[str, np.ndarray] | None = None,
+    contexts: list[str] | None = None,
 ) -> dict[str, Any]:
     """Write a version-1 compatible .npz shard with extended per-frame arrays."""
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -307,6 +308,7 @@ def _save_shard(
             ticks=tick_arr,
             **coverage,
             **(traffic_labels or {}),
+            **({"contexts": np.asarray(contexts)} if contexts is not None else {}),
             **metadata,
         )
 
@@ -792,7 +794,6 @@ def _generate_race_traffic_tyrewear_shard(
     metadata["renderer"] = camera_backend
     return _save_shard(
         output,
-        traffic_labels={"contexts": np.asarray(recorder.pop("contexts"))},
         **recorder,
         metadata=metadata,
     )
@@ -945,11 +946,11 @@ def _generate_overtake_shard(
         output, frames=frames, speeds=speeds, actions=actions, tyre_wear=[math.nan] * count,
         pit_requests=[False] * count, has_traffic=[True] * count, opponents_ahead=opponents,
         is_recovery=[False] * count, episode_ids=ids, ticks=ticks, curvature_per_m=curvature,
+        contexts=contexts,
         traffic_labels={
             "side_by_side": np.asarray(side_by_side, dtype=bool),
             "overtaking": np.asarray(overtaking, dtype=bool),
             "gap_ahead_m": np.asarray(gaps, dtype=np.float32),
-            "contexts": np.asarray(contexts),
         },
         metadata={
             "map": map_name, "map_digest_sha256": assets.digest_sha256, "seed": seed,
