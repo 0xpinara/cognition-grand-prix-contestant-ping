@@ -1,22 +1,60 @@
 # Prepare a driver for submission
 
-The judged policy worker is CPU-only and offline. It starts with a fixed minimal environment, without organizer or team configuration variables and without secrets. Your driver must work from the pinned source tree and the staged weights tree alone; it cannot download model files, read credentials or depend on environment variables at startup.
+The judged policy worker runs offline with a fixed minimal environment, without organizer or team configuration variables and without secrets. Your driver must work from the pinned source tree and the staged weights tree alone; it cannot download model files, read credentials or depend on environment variables at startup. The included starter policies run on CPU.
 
 ## Official worker ABI v1
 
-The organizer chooses a Python entry point in the form `module:attribute`; this starter's default is `driver:drive`. At worker startup the official runner imports that attribute. If the object is a class it is instantiated with no arguments. If it exposes `load(weights_dir)`, that method is called once with the local staged weights directory (or `None` when no weights were supplied). Each control tick then calls `drive(observation)` — or calls the attribute directly if it is a function — and requires an instance of `simulation.grand_prix.policy.Action`.
+The official entry point is `driver:Drive`. The portal has no entry-point override; if you use a custom policy, expose it as `Drive` in your pinned `driver.py`. The existing lowercase `driver:drive` and any alternate `--entry-point` examples are for local tools. At worker startup the official runner imports `Drive`; if it is a class, the runner instantiates it with no arguments. If it exposes `load(weights_dir)`, the runner calls that method once with the local staged weights directory (or `None` when no weights were supplied). Each control tick then calls `drive(observation)` — or calls the entry point directly if it is a function — and requires an instance of `simulation.grand_prix.policy.Action`.
 
 - `observation.frame` is a NumPy `uint8` RGB array, normally `(240, 320, 3)` from the Godot onboard camera. Legacy tools and preflight may use other dimensions.
 - `observation.previous_frame` is the same driver's RGB image from the preceding control tick, with the same shape and dtype. It is `None` on the first tick, after a gap in observations, or in tools without frame history. Existing drivers and checkpoints can keep using `frame` unchanged.
 - `observation.speed_mps` is instantaneous speed in meters per second.
 - `observation.tick` is the zero-based control tick. The `observation.phase` is `race` for wheel-to-wheel events, and `practice`, `preflight`, or `official` for standalone runs.
 - `observation.opponents` contains four nearest-car readings with relative offsets, gap, closing speeds, heading, and physics chassis dimensions. Use each slot's `valid` mask; solo runs have four zero-filled slots. See the [opponent radar schema](https://github.com/Zakee47/cognition-grand-prix/blob/main/participants/SUBMISSION.md#opponent-radar).
-- `observation.car_state` may be absent. When present, it contains `damage_fraction`, `tyre_wear` (both 0–1), `tyre_compound` (`"soft"`, `"medium"`, or `"hard"`), and cumulative `track_limit_strikes`. The optional `observation.situation` holds timing, circuit tyre degradation (`track_degradation`, `track_abrasion`), `tyre_compound`, `tyre_age_laps`, `compounds_used`, `two_compound_satisfied`, and pit-strategy signals.
+- `observation.car_state` may be absent. When present, it contains `damage_fraction`, `tyre_wear` (both 0–1), `tyre_compound` (`"soft"`, `"medium"`, or `"hard"`), and cumulative `track_limit_strikes`.
 - `Action.steering_rad` must be finite and `Action.target_speed_mps` must be finite and nonnegative.
-- In Level 3 (Elite) wheel-to-wheel races (10 laps by default, pit window laps 2–9), three dry tyre compounds are available per circuit: `"soft"` (highest peak grip, fastest wear, earliest cliff), `"medium"` (balanced), and `"hard"` (lowest peak grip, slowest wear, highest cliff resistance). Each circuit has realistic track-specific tyre degradation.
-- Optionally implement `choose_starting_tyre(race_info) -> str` on your policy object to pick the starting compound (`"soft"`, `"medium"`, or `"hard"`) from `track_length_m`, `total_laps`, `track_degradation`, `track_abrasion`, and `compounds` (defaults to `"medium"` if omitted). See [`participants/tyre_strategy.py`](participants/tyre_strategy.py).
-- `observation.tyre_wear` runs from `0.0` (fresh) to `1.0` (fully worn); it is `None` outside Level 3 races. Return `Action(steering_rad, target_speed_mps, pit_request=True, pit_compound="hard")` (or `"soft"` / `"medium"`) to queue a pit stop and choose the next compound at the next eligible pass of the pit approach. Mandatory pit races enforce the F1 two-compound rule (at least two different dry compounds used during the race); 1-stop and 2-stop strategies are both permitted. Two- and three-argument `Action` values remain backward compatible.
 - Optional `load` failures and missing Python packages fail the run. The error should name the missing package or staged file clearly.
+
+### Tyres and pit stops
+
+In Level 3 (Elite) wheel-to-wheel races and public Grand Prix portal practice,
+`observation.tyre_wear` ranges from `0.0` (fresh) to `1.0` (fully worn).
+Tools without tyre and pit simulation may leave it and `observation.situation`
+unset. The available dry compounds are `"soft"` (most peak grip, fastest wear),
+`"medium"` (balanced), and `"hard"` (least peak grip, slowest wear).
+
+When present, `situation` includes:
+
+- Timing and grip: `position`, `lap`, `total_laps`, `gap_ahead_m`, `gap_behind_m`, `grip_fraction`.
+- Tyres: `tyre_compound`, `tyre_age_laps`, `compounds_used`, `track_degradation`, `track_abrasion`, `two_compound_satisfied`.
+- Pit strategy: `pit_window_open`, `pit_status`, `pit_requested`, `pit_compound_requested`, `mandatory_stop_served`.
+
+Optionally implement `choose_starting_tyre(race_info) -> str` on your policy
+object to choose a compound before driving (default: `"medium"`).
+`race_info` includes `track_length_m`, `total_laps`, `track_degradation`,
+`track_abrasion`, `available_compounds`, `compounds`,
+`pit_window_start_lap`, `pit_window_end_lap`, `mandatory_pit` and
+`mandatory_two_compounds`.
+See [`participants/tyre_strategy.py`](participants/tyre_strategy.py).
+
+Return `Action(steering_rad, target_speed_mps, pit_request=True, pit_compound="hard")`
+(or choose `"soft"` or `"medium"`) to queue a stop at the next eligible pit
+approach and select the next compound. The default ten-lap Elite race has a
+pit window on laps 2–9. Mandatory pit races require using at least two
+different dry compounds; one or two stops are permitted. Two- and
+three-argument `Action` values remain compatible. The [team telemetry download](PRACTICE.md#portal-practice)
+has separate `tyre` and `pit` groups; these are not policy observation fields.
+
+### Slipstream and dirty air
+
+[Slipstream and dirty air](https://github.com/Zakee47/cognition-grand-prix/pull/126)
+are scheduled to land before race 1. Following a moving car closely and in
+line can raise achievable speed on a straight; cornering in its wake can
+reduce grip. There are no new observation or action fields. Use
+`observation.opponents` to infer whether you're in a wake;
+`observation.situation.grip_fraction` reflects the grip reduction. The
+`slipstream_gain_mps` and `dirty_air_grip_loss` values are race telemetry,
+not policy inputs.
 
 Shared local races use a **50 ms wall-clock action deadline** by default. It
 covers the request/reply round trip, not just model inference. Load and warm
@@ -47,6 +85,23 @@ Package every required weight or tokenizer file in the pinned weights repository
 2. Reload the checkpoint from local staged files and complete a local lap with [the practice instructions](PRACTICE.md).
 3. Confirm that the exact entry point starts without organizer environment variables, GPU visibility or network access. A successful local practice lap is not official validation.
 
+### Submit in the team garage
+
+Open [Team garage](https://cognition-grand-prix.vercel.app/garage) → **Event rounds** → **Submit**.
+Provide both repository pins:
+
+| Artifact | Repository root | Commit |
+| --- | --- | --- |
+| Policy source | `https://github.com/TEAM/POLICY` | Full 40-character hexadecimal GitHub commit SHA |
+| Weights | `https://huggingface.co/TEAM/WEIGHTS` (a model repository) | Full 40-character hexadecimal Hugging Face commit SHA |
+
+Use the root URLs, not file links, branch URLs, tags, or shortened hashes.
+Grant the organizers access to both repositories if private; the Hugging Face
+model must not be gated. The portal issues a receipt and then checks access
+and exact revisions with both providers. Check the receipt for validation
+status. For race 1, you can replace the pins during portal practice; the
+latest entry locks automatically when qualifying starts.
+
 ### Offline worker check
 
 From the full scoring checkout, use the `PY`, `STARTER` and `WEIGHTS` paths in
@@ -57,7 +112,7 @@ unprivileged user/network namespaces enabled, run:
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" CUDA_VISIBLE_DEVICES= \
   OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 unshare -Urn \
   "$PY" -m participants.check_submission --source "$STARTER" --weights "$WEIGHTS" \
-  --entry-point driver:drive
+  --entry-point driver:Drive
 ```
 
 This checks worker startup from your source tree, staged weights and two

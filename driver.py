@@ -2,4 +2,5 @@
 
 from participants.worker_policy import Driver
 
-drive = Driver()
+Drive = Driver
+drive = Drive()

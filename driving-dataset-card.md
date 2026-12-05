@@ -3,7 +3,14 @@
 The event training corpus includes reference laps, mistake recovery, and
 race traffic with tyre wear. The expanded release adds starting grids,
 side-by-side and overtaking examples, and a circuit-level evaluation split.
-See the downloaded manifest for the exact tracks, shards, and renderer.
+The public circuits are Spielberg, Spa, Silverstone and Zandvoort. See the
+downloaded manifest for the exact shards and renderer. Use the manifest's
+training and test split when present; Zandvoort is held out in the expanded
+release.
+
+Race 1 uses real circuit widths (roughly 12–15 m) in both the physics and the
+Godot onboard view. Retrain on data from the new geometry. Do not mix
+old-width shards or renders into that training set.
 
 ## Download and verify
 
@@ -13,7 +20,9 @@ download is enabled, select **Download dataset**. No Hugging Face account
 or token is needed. If the download is unavailable, [generate Godot training
 data locally](TRAINING.md#train-for-grand-prix-v1).
 
-Verify the ZIP's SHA-256 against the value shown in the garage before extracting:
+For race 1, the garage download shows the current pinned revision and its
+SHA-256. Use that release rather than an older ZIP or a mirror, record its
+revision, and verify the ZIP's SHA-256 against the garage before extracting:
 
 ```sh
 ZIP="$HOME/Downloads/grand-prix-driving-dataset-expanded.zip"

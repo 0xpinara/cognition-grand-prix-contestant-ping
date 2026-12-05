@@ -44,12 +44,12 @@ losses and parameter counts) and separate `teacher/` and `student/`
 checkpoint directories. Inference for both uses NumPy so a GPU in
 the training or race host is not required by the policy worker.
 
-## Check the submission and compare a public time trial
+## Check the worker and compare a public time trial
 
 Stage only `$OUT/models/student/distill.weights.npz` in the weights tree
-and configure `participants.distill.policy:Driver` as the entry point;
-there is no change to `driver:drive`. From the **scoring checkout**, run
-the [offline worker check](SUBMISSION.md#offline-worker-check):
+and use `participants.distill.policy:Driver` as a **local-only override**.
+From the **scoring checkout**, run the
+[offline worker check](SUBMISSION.md#offline-worker-check):
 
 ```sh
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" CUDA_VISIBLE_DEVICES= \
@@ -57,6 +57,11 @@ env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" CUDA_VISIBLE_DEVICES= \
   "$PY" -m participants.check_submission --source "$STARTER" \
   --weights "$OUT/models/student" --entry-point participants.distill.policy:Driver
 ```
+
+To submit this policy, expose that class in your source repository's
+`driver.py` with `from participants.distill.policy import Driver as Drive`.
+Repeat the check as `driver:Drive`, then
+[submit the pinned GitHub source and Hugging Face model repositories](SUBMISSION.md#submit-in-the-team-garage).
 
 Set `ROOKIE_WEIGHTS` to the directory of your existing
 [`rookie.weights.npz`](ROOKIE.md), or build a Spielberg-only Rookie

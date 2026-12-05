@@ -14,9 +14,22 @@ from participants.gpu_policy import CHECKPOINT, CHECKPOINT_VERSION, IMAGE_SHAPE,
 from participants.gpu_train import load_examples, previous_capture_shard
 from simulation.grand_prix.policy import CarState, Observation, OpponentReading
 from simulation.grand_prix.wire import decode_message, decode_observation, encode_observation
+from simulation.grand_prix.worker import _load_policy
 
 
 class GrandPrixStarterTest(unittest.TestCase):
+    def test_race_entry_point_loads_a_fresh_policy(self):
+        weights = {name: np.zeros(shape, dtype=np.float32)
+                   for name, shape in weight_shapes(IMAGE_SHAPE, CHECKPOINT_VERSION).items()}
+        observation = Observation(np.zeros(IMAGE_SHAPE, np.uint8), 0.0, 0, "preflight")
+        with TemporaryDirectory() as directory:
+            stage = Path(directory)
+            np.savez(stage / CHECKPOINT, version=CHECKPOINT_VERSION, **weights)
+            act, choose_tyre = _load_policy("driver:Drive", stage)
+            self.assertIsNot(act.__self__, drive)
+            self.assertEqual(act(observation).target_speed_mps, 0.0)
+            self.assertTrue(callable(choose_tyre))
+
     def test_race_godot_honors_explicit_recording_stride(self):
         with TemporaryDirectory() as directory:
             output = Path(directory)
