@@ -193,6 +193,19 @@ def fit(shards, output, *, epochs, batch_size, seed, initial=None, device="cuda"
                     **{key: value.detach().cpu().numpy() for key, value in model.state_dict().items()})
 
 
+def training_shards(path):
+    if not path.is_dir():
+        return [path]
+    shard_dir = path / "shards" if (path / "shards").is_dir() else path
+    if shard_dir.name == "shards":
+        manifest_path = shard_dir.parent / "manifest.json"
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if "split" in manifest:
+                return [shard_dir / name for name in manifest["split"]["train"]["shards"]]
+    return sorted(shard_dir.glob("*.npz"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -205,7 +218,8 @@ def main():
     gen.add_argument("--samples-per-shard", type=int, default=512)
     gen.add_argument("--camera-backend", choices=CAMERA_BACKENDS, default=CAMERA_BACKEND)
     train = sub.add_parser("fit")
-    train.add_argument("--data", type=Path, action="append", required=True, help="NPZ file or shard directory")
+    train.add_argument("--data", type=Path, action="append", required=True,
+                       help="NPZ file, shard directory or dataset directory (uses its train split)")
     train.add_argument("--output", type=Path, required=True)
     train.add_argument("--init", type=Path, help="previous Grand Prix checkpoint for post-training")
     train.add_argument("--seed", type=int, default=2026)
@@ -219,7 +233,7 @@ def main():
         generate(args.output, args.track, args.map_dir, args.seed, args.shards_per_track, args.samples_per_shard,
                  camera_backend=args.camera_backend)
     else:
-        shards = [p for path in args.data for p in (sorted(path.glob("*.npz")) if path.is_dir() else [path])]
+        shards = [shard for path in args.data for shard in training_shards(path)]
         if not shards or args.seed < 0 or min(args.epochs, args.batch_size) < 1:
             parser.error("provide data, positive epoch/batch counts and a nonnegative seed")
         fit(shards, args.output, epochs=args.epochs, batch_size=args.batch_size,

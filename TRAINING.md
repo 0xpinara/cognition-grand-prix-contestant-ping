@@ -59,8 +59,10 @@ radar targets. To learn from motion and traffic, fit on raw Godot shards
 from `participants.driving_dataset generate --expanded` (for example,
 `--track Spielberg --segment race_overtake --overtake-episodes 2 --race-stride 1`)
 or on public practice captures. Use a real display or `xvfb-run` for data
-generation and pass a shard or its containing directory with `--data`
-(repeatable). For captured data, keep consecutive chunks of each driver in
+generation and pass a shard, its containing directory, or the dataset root
+with `--data` (repeatable). For an expanded dataset, passing either its root
+or its `shards/` directory loads only the manifest's training split. Explicit
+NPZ paths are used as given. For captured data, keep consecutive chunks of each driver in
 the same directory. The trainer reconstructs history only for adjacent
 ticks in the same rollout. Local traffic shards and practice captures
 include the exact radar and car state; older garage shards do not.

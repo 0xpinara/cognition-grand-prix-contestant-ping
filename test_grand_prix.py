@@ -2,10 +2,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from driver import drive
+from participants import gpu_train
 from participants.driving_dataset import _encode_context
 from participants.gpu_policy import CHECKPOINT, CHECKPOINT_VERSION, IMAGE_SHAPE, NUM_CONTEXT, weight_shapes
 from participants.gpu_train import load_examples, previous_capture_shard
@@ -14,6 +16,23 @@ from simulation.grand_prix.wire import decode_message, decode_observation, encod
 
 
 class GrandPrixStarterTest(unittest.TestCase):
+    def test_fit_uses_only_training_shards_from_expanded_dataset_directories(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            shards = root / "shards"
+            shards.mkdir()
+            train, test = shards / "Spielberg.npz", shards / "Zandvoort.npz"
+            train.touch()
+            test.touch()
+            (root / "manifest.json").write_text(json.dumps({
+                "split": {"train": {"shards": [train.name]}, "test": {"shards": [test.name]}},
+            }))
+            for path in (root, shards, train):
+                with (self.subTest(path=path), patch.object(gpu_train, "fit") as fit,
+                      patch("sys.argv", ["gpu_train", "fit", "--data", str(path), "--output", str(root / "out")])):
+                    gpu_train.main()
+                    self.assertEqual(fit.call_args.args[0], [train])
+
     def test_entry_point_uses_wire_history_car_state_and_radar(self):
         weights = {name: np.zeros(shape, dtype=np.float32)
                    for name, shape in weight_shapes(IMAGE_SHAPE, CHECKPOINT_VERSION).items()}
