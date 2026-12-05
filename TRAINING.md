@@ -72,6 +72,12 @@ is no valid history.
 `--camera-backend numpy` is for legacy reproduction only. Do not mix
 legacy renderer data with Godot data by default.
 
+## Distill a GPU-trained teacher into a fast student
+
+Use the [offline distillation recipe](DISTILLATION.md) to train a larger
+camera policy on your GPU, then deploy a small NumPy student and compare
+its 50 ms action latency and lap times with the teacher and Rookie.
+
 ## Train from the downloaded Rookie dataset (legacy)
 
 Set `DATASET` as in the [dataset card](driving-dataset-card.md#download-and-verify).
