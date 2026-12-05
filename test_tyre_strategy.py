@@ -72,6 +72,21 @@ class TyreStrategyTest(unittest.TestCase):
                                 car_state=CarState(0.0, 0.15, 0, "medium"))
         self.assertEqual(recommend_pit_action(obs_fresh), (False, None))
 
+    def test_pit_compound_uses_actual_track_length(self):
+        frame = np.zeros((16, 16, 3), dtype=np.uint8)
+        situation = RaceSituation(
+            2, 5, 10, 2.0, 3.0, 0.72, True, "pending", False, False,
+            tyre_compound="medium", tyre_age_laps=4.5, compounds_used=("medium",),
+            track_degradation=1.0, track_abrasion=1.0, two_compound_satisfied=False,
+        )
+        obs = Observation(frame, 5.0, 100, "race", 0.75, situation=situation,
+                          car_state=CarState(0.0, 0.75, 0, "medium"))
+        # Short track favors soft for remaining 5 laps; very long track favors hard.
+        _, short_pick = recommend_pit_action(obs, track_length_m=220.0)
+        _, long_pick = recommend_pit_action(obs, track_length_m=650.0)
+        self.assertEqual(short_pick, "soft")
+        self.assertEqual(long_pick, "hard")
+
 
 if __name__ == "__main__":
     unittest.main()

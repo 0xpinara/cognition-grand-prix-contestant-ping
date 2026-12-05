@@ -161,6 +161,7 @@ class Driver:
         return np.einsum("ij,j->i", self.weights["output.weight"], hidden) + self.weights["output.bias"]
 
     def choose_starting_tyre(self, race_info: dict) -> str:
+        self._track_length_m = float(race_info.get("track_length_m", 400.0))
         return default_starting_tyre(race_info)
 
     def drive(self, observation: Observation) -> Action:
@@ -178,6 +179,7 @@ class Driver:
                            and not situation.mandatory_stop_served)
         pit_compound = None
         if situation is not None and situation.pit_window_open:
+            track_length_m = getattr(self, "_track_length_m", 400.0)
             if pit_request:
                 pit_compound = choose_pit_compound(
                     current_compound=getattr(situation, "tyre_compound", "medium"),
@@ -185,9 +187,10 @@ class Driver:
                     remaining_laps=max(1, situation.total_laps - situation.lap),
                     track_degradation=float(getattr(situation, "track_degradation", 1.0)),
                     total_laps=situation.total_laps,
+                    track_length_m=track_length_m,
                     two_compound_satisfied=bool(getattr(situation, "two_compound_satisfied", False)),
                 )
             else:
-                pit_request, pit_compound = recommend_pit_action(observation)
+                pit_request, pit_compound = recommend_pit_action(observation, track_length_m=track_length_m)
         return Action(float(np.clip(steer, -1, 1)) * 0.4, float(np.clip(speed, 0, 1)) * 8,
                       pit_request, pit_compound)

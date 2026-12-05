@@ -122,7 +122,7 @@ def choose_pit_compound(
     return best
 
 
-def recommend_pit_action(observation) -> tuple[bool, str | None]:
+def recommend_pit_action(observation, *, track_length_m: float = 400.0) -> tuple[bool, str | None]:
     """Return (pit_request, pit_compound) from the live RaceSituation."""
     situation = getattr(observation, "situation", None)
     if situation is None or not situation.pit_window_open or situation.pit_requested:
@@ -153,6 +153,7 @@ def recommend_pit_action(observation) -> tuple[bool, str | None]:
         remaining_laps=remaining,
         track_degradation=track_deg,
         total_laps=situation.total_laps,
+        track_length_m=track_length_m,
         two_compound_satisfied=satisfied,
     )
     return True, next_compound
