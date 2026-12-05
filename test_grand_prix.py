@@ -1,0 +1,78 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import numpy as np
+
+from driver import drive
+from participants.driving_dataset import _encode_context
+from participants.gpu_policy import CHECKPOINT, CHECKPOINT_VERSION, IMAGE_SHAPE, NUM_CONTEXT, weight_shapes
+from participants.gpu_train import load_examples, previous_capture_shard
+from simulation.grand_prix.policy import CarState, Observation, OpponentReading
+from simulation.grand_prix.wire import decode_message, decode_observation, encode_observation
+
+
+class GrandPrixStarterTest(unittest.TestCase):
+    def test_entry_point_uses_wire_history_car_state_and_radar(self):
+        weights = {name: np.zeros(shape, dtype=np.float32)
+                   for name, shape in weight_shapes(IMAGE_SHAPE, CHECKPOINT_VERSION).items()}
+        # Route the history mask, damage and first radar range to the speed output.
+        weights["fc.weight"][0, -NUM_CONTEXT + 12] = 1
+        weights["fc.weight"][0, -NUM_CONTEXT + 14] = 1
+        weights["fc.weight"][0, -NUM_CONTEXT + 18] = 1
+        weights["output.weight"][1, 0] = 0.25
+        frame = np.ones(IMAGE_SHAPE, np.uint8)
+        last = np.zeros_like(frame)
+        observation = Observation(frame, 2.0, 1, "race", previous_frame=last,
+                                  car_state=CarState(damage_fraction=0.25),
+                                  opponents=(OpponentReading(valid=True, range_m=15),))
+        command = decode_message(encode_observation(observation))
+        decoded = decode_observation(command, previous=Observation(last, 1.0, 0, "race"))
+        self.assertIsNotNone(decoded.previous_frame)
+        with TemporaryDirectory() as directory:
+            stage = Path(directory)
+            np.savez(stage / CHECKPOINT, version=CHECKPOINT_VERSION, **weights)
+            policy = drive
+            policy.load(stage)
+            self.assertAlmostEqual(policy.drive(decoded).target_speed_mps, 3.5)
+            self.assertAlmostEqual(policy.drive(decode_observation(command)).target_speed_mps, 1.5)
+
+    def test_raw_dataset_pairs_only_consecutive_ticks_of_real_episodes(self):
+        frames = np.arange(5, dtype=np.uint8)[:, None, None, None] * np.ones((5, 2, 3, 3), np.uint8)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "traffic.npz"
+            context = _encode_context(Observation(frames[0], 0, 0, "race",
+                                                  opponents=(OpponentReading(valid=True, range_m=15),)))
+            np.savez(path, frames=frames, speeds=np.zeros(5), actions=np.zeros((5, 2)),
+                     tyre_wear=[0.25, np.nan, 0.5, 0.75, 1],
+                     episode_ids=[-1, -1, 1, 1, 1], ticks=[0, 1, 2, 3, 6], contexts=[context] * 5)
+            images, features, _ = load_examples(path, image_shape=frames.shape[1:])
+        self.assertEqual(images[:, 0, 0, 3].tolist(), [0, 1, 2, 2, 4])
+        self.assertEqual(features[:, 12].tolist(), [0, 0, 0, 1, 0])
+        self.assertEqual(features[:, 15].tolist(), [0.25, 0, 0.5, 0.75, 1])
+        self.assertEqual(features[:, 18].tolist(), [0.5] * 5)
+
+    def test_capture_recovers_history_across_selected_chunks_and_skipped_actions(self):
+        def record(tick, action=True):
+            return json.dumps({
+                "tick": tick, "phase": "race", "has_previous_frame": True,
+                "speed_mps": 1, "action": {"steering_rad": 0, "target_speed_mps": 4} if action else None,
+            })
+
+        with TemporaryDirectory() as directory:
+            first, second = (Path(directory) / filename for filename in ("01-00000.npz", "01-00001.npz"))
+            frames = np.full((3, 2, 3, 3), 7, np.uint8)
+            np.savez(first, frames=frames[:1] - 5, records=[record(8)])
+            frames[1] = 8
+            np.savez(second, frames=frames, records=[record(9), record(10, action=False), record(11)])
+            self.assertIsNone(previous_capture_shard(second, {second}))
+            previous = previous_capture_shard(second, {first, second})
+            images, features, labels = load_examples(second, image_shape=frames.shape[1:], previous_path=previous)
+        self.assertEqual(images[:, 0, 0, 3].tolist(), [2, 8])
+        self.assertEqual(features[:, 12].tolist(), [1, 1])
+        self.assertEqual(labels[:, 1].tolist(), [0.5, 0.5])
+
+
+if __name__ == "__main__":
+    unittest.main()

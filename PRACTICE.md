@@ -27,12 +27,17 @@ Spielberg map cache. Follow the full scoring checkout's `SETUP.md`. Run the
 following **from the full scoring checkout root**, not from the exported starter.
 Set `STARTER` to your exported source and `WEIGHTS` to the separate directory
 holding your scoring checkpoint; the paths below are examples.
+This command defaults to the same Godot onboard camera used in Grand Prix
+v1. Use a real display or `xvfb-run`; pass `--camera-backend numpy` only
+for legacy checkpoints trained on the older CPU view.
 
 ```sh
 PY="$PWD/simulation/f1tenth_gym/.venv/bin/python"
 STARTER="$HOME/gp-starter"
 WEIGHTS="$HOME/gp-weights"
-OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 "$PY" -m simulation.grand_prix.time_trial practice \
+GODOT_VERSION=4.6.3-stable ./simulation/godot/get_godot.sh
+export GODOT_BIN="$PWD/simulation/godot/dl/Godot_v4.6.3-stable_linux.x86_64"
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 xvfb-run -a "$PY" -m simulation.grand_prix.time_trial practice \
   --map Spielberg \
   --policy-cwd "$STARTER" \
   --entry-point driver:drive \

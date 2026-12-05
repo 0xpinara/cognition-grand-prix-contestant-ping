@@ -76,7 +76,7 @@ def export_demos(
 
     interval = config.control_interval_steps()
     max_ticks = int(200 * config.control_hz)
-    env = make_env(assets.track, config)
+    env = make_env(assets, config)
     teacher_completed = False
     try:
         obs, _ = env.reset(seed=seed, options={"poses": start_pose_from_centerline(assets.centerline_widths)})
