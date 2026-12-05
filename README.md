@@ -19,6 +19,8 @@ With the scoring checkout on `PYTHONPATH` as in [training](TRAINING.md#train-for
 
 For the public circuits, [train the Grand Prix starter](TRAINING.md#train-for-grand-prix-v1) on your allocated GPU using the same 320×240 Godot onboard view as the competition. You can generate examples locally without the [team garage dataset](driving-dataset-card.md#download-and-verify). The toy checkpoint below only runs the lightweight starter track.
 
+To start with ImageNet weights instead, [fine-tune the pretrained vision starter](TRAINING.md#fine-tune-a-pretrained-vision-encoder). It learns steering and target speed on your GPU, then exports a standalone NumPy checkpoint for the offline CPU worker.
+
 Train a checkpoint you can upload to your weights repository:
 
 ```sh
