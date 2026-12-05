@@ -38,6 +38,12 @@ def resize_frames(frames):
     return frames[..., rows, cols, :]
 
 
+@lru_cache(maxsize=8)
+def _resize_offsets(height, width):
+    rows, cols = _resize_indices(height, width)
+    return (rows * width + cols).ravel()
+
+
 def weight_shapes():
     shapes = {}
 
@@ -77,15 +83,17 @@ class _Conv:
                 ::stride, ::stride].transpose(0, 1, 3, 4, 2)
             self.patches = np.empty(self.windows.shape, dtype=np.float32)
             self.matrix = self.patches.reshape(h * w, -1)
+        else:
+            self.patches = np.empty((h, w, channels), dtype=np.float32)
+            self.matrix = self.patches.reshape(h * w, channels)
 
     def __call__(self, x, weights, name):
         if self.pad:
             self.center[:] = x
             np.copyto(self.patches, self.windows)
-            matrix = self.matrix
         else:
-            matrix = x[::self.stride, ::self.stride].reshape(len(self.flat_out), -1)
-        _affine(matrix, weights, name, self.flat_out)
+            np.copyto(self.patches, x[::self.stride, ::self.stride])
+        _affine(self.matrix, weights, name, self.flat_out)
         return self.out
 
 
@@ -95,6 +103,8 @@ def _relu(x):
 
 class _Inference:
     def __init__(self):
+        self.rgb = np.empty((HEIGHT * WIDTH, 3), dtype=np.uint8)
+        self.resized = self.rgb.reshape((HEIGHT, WIDTH, 3))
         self.image = np.empty((HEIGHT, WIDTH, 3), dtype=np.float32)
         self.stem = _Conv(self.image.shape, 64, 7, 2)
         h, w, channels = self.stem.out.shape
@@ -115,7 +125,9 @@ class _Inference:
         self.action = np.empty(2, dtype=np.float32)
 
     def predict(self, frame, speed_mps, weights):
-        np.divide(resize_frames(frame), np.float32(255), out=self.image)
+        offsets = _resize_offsets(*frame.shape[:2])
+        np.take(frame.reshape(-1, 3), offsets, axis=0, out=self.rgb, mode="clip")
+        np.divide(self.resized, np.float32(255), out=self.image)
         self.image -= MEAN
         self.image /= STD
         self.pool_pad[1:-1, 1:-1] = _relu(self.stem(self.image, weights, STEM))

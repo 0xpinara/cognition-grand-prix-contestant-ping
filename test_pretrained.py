@@ -91,3 +91,9 @@ class PretrainedTrainingTest(unittest.TestCase):
                 action = worker.drive(Observation(frames[index], speeds[index].item(), tick, "practice"))
                 self.assertAlmostEqual(action.steering_rad, float(np.clip(actual[index][0], -1, 1)) * 0.4)
                 self.assertAlmostEqual(action.target_speed_mps, float(np.clip(actual[index][1] * 8, 0, 3.2)))
+            frame = frames[0, ::2, 1::2]
+            with torch.inference_mode():
+                steer, speed = model(torch.from_numpy(resize_frames(frame)[None]), speeds[:1]).numpy()[0]
+            action = worker.drive(Observation(frame, speeds[0].item(), 4, "practice"))
+            self.assertAlmostEqual(action.steering_rad, float(np.clip(steer, -1, 1)) * 0.4, places=6)
+            self.assertAlmostEqual(action.target_speed_mps, float(np.clip(speed * 8, 0, 3.2)), places=5)
