@@ -12,6 +12,8 @@ import subprocess
 
 import numpy as np
 
+from simulation.grand_prix.gpu_challenge import HEIGHT, WIDTH
+
 from .rookie_policy import CHECKPOINT_NAME, Policy, camera_features, fit_policy
 
 
@@ -30,7 +32,7 @@ def read_demos(demos: list[Path]):
             if "teacher" in archive:
                 manifest["teacher"] = archive["teacher"].item()
         count = len(frames)
-        if (frames.dtype != np.uint8 or frames.shape != (count, 120, 160, 3)
+        if (frames.dtype != np.uint8 or frames.shape not in ((count, 120, 160, 3), (count, HEIGHT, WIDTH, 3))
                 or speeds.shape != (count,) or actions.shape != (count, 2)
                 or not np.isfinite(speeds).all() or not np.isfinite(actions).all()):
             raise ValueError(f"{demo}: expected paired RGB frames, speeds and two-action labels")

@@ -44,15 +44,14 @@ Stage only `rookie.weights.npz` in the weights directory. Do not commit the demo
 ### Resume on pinned map-reference demos
 
 After building the base above, set `DATASET` from the
-[dataset card](driving-dataset-card.md#download-and-verify). Fine-tune on the
-three public map-reference shards without overwriting the base:
+[dataset card](driving-dataset-card.md#download-and-verify). Fine-tune on
+public map-reference shards without overwriting the base:
 
 ```sh
 mkdir -p "$OUT/pinned-finetune/weights"
 "$PY" -m participants.rookie train --resume "$OUT/weights/rookie.weights.npz" \
   --demos "$DATASET/shards/Spielberg_map_reference.npz" \
-  --demos "$DATASET/shards/Austin_map_reference.npz" \
-  --demos "$DATASET/shards/Monza_map_reference.npz" \
+  --demos "$DATASET/shards/Spa_map_reference.npz" \
   --output "$OUT/pinned-finetune/weights/rookie.weights.npz"
 ```
 

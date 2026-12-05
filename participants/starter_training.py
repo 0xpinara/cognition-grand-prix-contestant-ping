@@ -75,7 +75,7 @@ def build(
         base = output / checkpoint.name
         start = perf_counter()
         if is_pixel:
-            train_track(base, ["Spielberg", "Monza"], seed=42, samples=4000, map_dir=map_dir)
+            train_track(base, list(MAPS), seed=42, samples=4000, map_dir=map_dir)
         else:
             train(base_demos, base)
         base_time = perf_counter() - start

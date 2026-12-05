@@ -1,6 +1,6 @@
 # Cognition Grand Prix contestant starter
 
-Train a small driver on camera images and speed, then submit an exact private source revision plus an exact weights revision. This lightweight repository is the only tree contestants need to copy; it intentionally omits the organizer deck, research notes, portal, media and race operations artifacts.
+Train a starter driver on onboard video, speed, car state and opponent radar, then submit an exact private source revision plus an exact weights revision. This lightweight repository is the only tree contestants need to copy; it intentionally omits the simulator, track assets and race operations artifacts.
 
 ## Start here
 
@@ -15,7 +15,9 @@ python -m participants.selftest
 
 The smoke test trains, saves, reloads and drives a checkpoint from scratch. A successful run prints JSON with `"valid": true` and `"reason": "completed"`. It does not use a cloud account or download a model.
 
-For Spielberg and Austin, [build your own model or training pipeline](TRAINING.md) with the [pinned private driving dataset](driving-dataset-card.md#download-and-verify) or generate data with your own teacher. Use the [Rookie baseline](ROOKIE.md) as a baseline to beat; fine-tuning it or post-training the learned pixel starter are optional on-ramps. The toy checkpoint below only runs the lightweight starter track.
+With the scoring checkout on `PYTHONPATH` as in [training](TRAINING.md#train-for-grand-prix-v1), run `"$PY" -m unittest` from this starter to test the Grand Prix observation and checkpoint path.
+
+For the public circuits, [train the Grand Prix starter](TRAINING.md#train-for-grand-prix-v1) on your allocated GPU using the same 320×240 Godot onboard view as the competition. You can generate examples locally without the [team garage dataset](driving-dataset-card.md#download-and-verify). The toy checkpoint below only runs the lightweight starter track.
 
 Train a checkpoint you can upload to your weights repository:
 
@@ -26,7 +28,7 @@ python -m participants.train --output toy.weights.json
 ## Submission shape
 
 - This source repository's default official entry point is `driver:drive`.
-- `driver.py` delegates to `participants.worker_policy.Driver`, which loads a single `rookie.weights.npz`, `track.weights.npz`, or `toy.weights.json` from the staged weights directory supplied by the official runner.
+- `driver.py` delegates to `participants.worker_policy.Driver`, which loads a single `grand-prix.weights.npz`, `rookie.weights.npz`, `track.weights.npz`, or `toy.weights.json` from the staged weights directory supplied by the official runner.
 - Create a separate private Hugging Face model repository for weights and upload the checkpoint there. Do not commit trained weights or secrets to this source repository.
 - Submit full 40-character commit SHAs for both repositories before the round cutoff.
 

@@ -6,9 +6,12 @@ The judged policy worker is CPU-only and offline. It starts with a fixed minimal
 
 The organizer chooses a Python entry point in the form `module:attribute`; this starter's default is `driver:drive`. At worker startup the official runner imports that attribute. If the object is a class it is instantiated with no arguments. If it exposes `load(weights_dir)`, that method is called once with the local staged weights directory (or `None` when no weights were supplied). Each control tick then calls `drive(observation)` — or calls the attribute directly if it is a function — and requires an instance of `simulation.grand_prix.policy.Action`.
 
-- `observation.frame` is a NumPy `uint8` array in `(height, width, 3)` RGB order.
+- `observation.frame` is a NumPy `uint8` RGB array, normally `(240, 320, 3)` from the Godot onboard camera. Legacy tools and preflight may use other dimensions.
+- `observation.previous_frame` is the same driver's RGB image from the preceding control tick, with the same shape and dtype. It is `None` on the first tick, after a gap in observations, or in tools without frame history. Existing drivers and checkpoints can keep using `frame` unchanged.
 - `observation.speed_mps` is instantaneous speed in meters per second.
 - `observation.tick` is the zero-based control tick. The `observation.phase` is `race` for wheel-to-wheel events, and `practice`, `preflight`, or `official` for standalone runs.
+- `observation.opponents` contains four nearest-car readings with relative offsets, gap, closing speeds, heading, and physics chassis dimensions. Use each slot's `valid` mask; solo runs have four zero-filled slots. See the [opponent radar schema](https://github.com/Zakee47/cognition-grand-prix/blob/main/participants/SUBMISSION.md#opponent-radar).
+- `observation.car_state` may be absent. When present, it contains `damage_fraction`, `tyre_wear` (both 0–1), and cumulative `track_limit_strikes`. The optional `observation.situation` holds timing and pit-strategy signals.
 - `Action.steering_rad` must be finite and `Action.target_speed_mps` must be finite and nonnegative.
 - In Level 3 (Elite) wheel-to-wheel races, `observation.tyre_wear` runs from `0.0` (fresh) to `1.0` (fully worn); it is `None` elsewhere. Return `Action(steering_rad, target_speed_mps, pit_request=True)` for one tick to queue a stop at the next eligible forward pass of the pit approach. The simulator guides the car into the pit lane, stops it for service, and resets wear; the pit lane and stop take race time. A new request can be made after rejoining. Other formats ignore `pit_request`, and two-argument actions still work everywhere.
 - Optional `load` failures and missing Python packages fail the run. The error should name the missing package or staged file clearly.
@@ -20,7 +23,9 @@ opponents visible and all cars active. Passing solo practice does not
 establish race deadline headroom. A local worker timeout closes its process;
 a subsequent worker-not-ready error is not evidence of a second slow action.
 
-The included [`participants/worker_policy.py`](participants/worker_policy.py) loads a single `rookie.weights.npz`, `track.weights.npz`, or `toy.weights.json` from the supplied local directory.
+The official Python worker decodes the JSON-lines request for you. It carries `shape` and base64-encoded current RGB bytes in `frame`, with `opponents` and optional `car_state`, `situation`, and `tyre_wear`. `has_previous_frame: true` tells the worker to reuse the preceding current frame from the same contiguous tick stream; a second image is not sent on the wire.
+
+The included [`participants/worker_policy.py`](participants/worker_policy.py) loads a single `grand-prix.weights.npz`, `rookie.weights.npz`, `track.weights.npz`, or `toy.weights.json` from the supplied local directory. The Grand Prix policy uses NumPy at inference; PyTorch is only needed to fit weights.
 
 ## CPU-safe weight loading
 
@@ -70,7 +75,7 @@ fresh, unchanged export, with your Git author identity already configured:
 ```sh
 git -C "$STARTER" init
 git -C "$STARTER" add .gitignore README.md PRACTICE.md ROOKIE.md RULES.md SUBMISSION.md TRAINING.md \
-  driver.py driving-dataset-card.md 'participants/*.py' requirements.txt
+  driver.py driving-dataset-card.md 'participants/*.py' requirements.txt test_grand_prix.py
 git -C "$STARTER" commit -m "Pin starter policy for local rehearsal"
 git -C "$STARTER" rev-parse HEAD
 ```

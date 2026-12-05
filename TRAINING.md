@@ -15,7 +15,64 @@ OUT="$HOME/gp-training"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 ```
 
-### Train from the downloaded dataset
+## Train for Grand Prix v1
+
+Use your team's allocated GPU for training across the series. The fitted
+checkpoint runs on the judged worker's offline CPU; neither training nor
+local practice needs a cloud training service.
+
+From the **scoring checkout**, install Godot and a PyTorch build appropriate
+for your CUDA driver in the simulator virtual environment. This example
+assumes its installer is `uv`:
+
+```sh
+SCORING="$PWD"
+STARTER="$HOME/gp-starter"   # Your clone of this template
+GODOT_VERSION=4.6.3-stable ./simulation/godot/get_godot.sh
+export GODOT_BIN="$SCORING/simulation/godot/dl/Godot_v4.6.3-stable_linux.x86_64"
+uv pip install --python "$PY" torch
+```
+
+Now run the **starter's** trainer, with the scoring checkout available only
+for the simulator imports. This example generates data locally, so it works
+even if the garage download is unavailable:
+
+```sh
+cd "$STARTER"
+export PYTHONPATH="$SCORING"
+xvfb-run -a "$PY" -m participants.gpu_train generate --track Spielberg \
+  --samples-per-shard 512 --shards-per-track 3 --output "$OUT/godot-demos"
+"$PY" -m participants.gpu_train fit --data "$OUT/godot-demos" \
+  --epochs 20 --output "$OUT/grand-prix-weights"
+```
+
+Use `--device cpu` for a small smoke fit; CUDA is the default. Adjust
+`--batch-size` to your GPU memory. Do not upload training data with the
+weights: stage just `grand-prix.weights.npz`, then follow [public
+practice](PRACTICE.md#public-spielberg-practice) and the
+[submission checklist](SUBMISSION.md). A short training run checks the
+pipeline but does not guarantee a clean lap or competitive pace.
+
+The generator uses the same 320×240 Godot onboard renderer as Grand Prix
+practice and racing. Its independent solo poses have no frame history or
+radar targets. To learn from motion and traffic, fit on raw Godot shards
+from `participants.driving_dataset generate --expanded` (for example,
+`--track Spielberg --segment race_overtake --overtake-episodes 2 --race-stride 1`)
+or on public practice captures. Use a real display or `xvfb-run` for data
+generation and pass a shard, its containing directory, or the dataset root
+with `--data` (repeatable). For an expanded dataset, passing either its root
+or its `shards/` directory loads only the manifest's training split. Explicit
+NPZ paths are used as given. For captured data, keep consecutive chunks of each driver in
+the same directory. The trainer reconstructs history only for adjacent
+ticks in the same rollout. Local traffic shards and practice captures
+include the exact radar and car state; older garage shards do not.
+Missing readings are masked; the current frame is duplicated when there
+is no valid history.
+
+`--camera-backend numpy` is for legacy reproduction only. Do not mix
+legacy renderer data with Godot data by default.
+
+## Train from the downloaded Rookie dataset (legacy)
 
 Set `DATASET` as in the [dataset card](driving-dataset-card.md#download-and-verify).
 This fits the Rookie architecture **from scratch**, without loading any base
@@ -31,7 +88,7 @@ recovery shards.
 
 Spielberg, Spa, Silverstone and Zandvoort are bundled with the scoring
 checkout; no map download is needed for event practice. The measured starter
-recipes below are historical benchmarks that include Austin and Monza. To
+recipes below are historical benchmarks that include Austin. To
 reproduce them, use the archived maps in the full scoring checkout:
 
 ```bash
@@ -58,7 +115,7 @@ Load the archive with `numpy.load(path, allow_pickle=False)`: `frames` contains 
 ```
 
 - **Fine-tune the Rookie checkpoint.** The command rebuilds the [Rookie base](ROOKIE.md) as `$OUT/rookie-finetune/rookie.weights.npz`, then fits new weights on fresh map-teacher samples while keeping the base feature normalization and penalizing changes from the base coefficients. To reuse a compatible checkpoint, add `--base /path/to/rookie.weights.npz`. To fine-tune on your own version-1 demo archives, run `"$PY" -m participants.rookie train --resume BASE --demos DEMOS --output WEIGHTS` (repeat `--demos` as needed).
-- **Post-train the scoring pixel starter.** The command first runs the existing pooled-RGB neural-network trainer on Spielberg and Monza. The second stage keeps that checkpoint's normalization and initializes from its weights; a fresh optimizer learns from map-teacher recovery and lap examples on Spielberg and Austin. That stage scales teacher speed labels to 68% and clips them to 1.0–3.35 m/s before fitting, to give the RGB-only network more room to recover. Add `--base /path/to/track.weights.npz` to start with your own learned pixel model and skip the Monza requirement. The toy JSON checkpoint is not compatible.
+- **Post-train the scoring pixel starter.** The command first runs the existing pooled-RGB neural-network trainer on Spielberg and Austin. The second stage keeps that checkpoint's normalization and initializes from its weights; a fresh optimizer learns from map-teacher recovery and lap examples on the same tracks. That stage scales teacher speed labels to 68% and clips them to 1.0–3.35 m/s before fitting, to give the RGB-only network more room to recover. Add `--base /path/to/track.weights.npz` to start with your own learned pixel model. The toy JSON checkpoint is not compatible.
 
 For pinned pixel post-training, set `PIXEL_BASE` to a compatible
 `track.weights.npz`, such as the base at `$OUT/pixel-posttrain/track.weights.npz`
@@ -148,4 +205,4 @@ The evaluator runs both tracks in the official phase using the normal worker ABI
 
 These checkpoints ran against the clean worker source at `410f2775decd30059b1796c4b62226f2d1edaeb4`. The full build times include demo export and any base rebuild, but not evaluation, and were measured with other CPU jobs running. Targets have about 8–11% headroom over the medians and apply to the starter paths, not to Pro/Elite promotion. Use the [original Rookie checkpoint's 73.04 / 96.69 s](ROOKIE.md) medians as the baseline to beat, not as a claim that an on-ramp must improve on both tracks.
 
-Before submission, rerun evaluation with `--policy-cwd /path/to/contestant/source` and that checkout's commit. This uses its `driver:drive` by default, or the exact custom entry specified with `--entry-point`, without importing policy modules from the organizer checkout. When you supply a contestant checkout or a custom entry point, evaluation hashes the entire staged weights tree and the driver chooses which files to load. The template's `driver:drive` supports all three paths without edits. Stage only your driver's required files; do not commit or upload demonstration archives as submission weights. See [SUBMISSION.md](SUBMISSION.md) for version pinning.
+Before submission, rerun evaluation with `--policy-cwd /path/to/contestant/source` and that checkout's commit. This uses its `driver:drive` by default, or the exact custom entry specified with `--entry-point`, without importing policy modules from the organizer checkout. When you supply a contestant checkout or a custom entry point, evaluation hashes the entire staged weights tree and the driver chooses which files to load. Stage only your driver's required files; do not commit or upload demonstration archives as submission weights. See [SUBMISSION.md](SUBMISSION.md) for version pinning.
