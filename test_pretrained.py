@@ -1,4 +1,6 @@
+import ctypes
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +9,33 @@ import numpy as np
 
 from participants.pretrained_policy import CHECKPOINT, Driver, predict, resize_frames
 from simulation.grand_prix.policy import Observation
+
+
+class PretrainedWorkerTest(unittest.TestCase):
+    def test_worker_load_caps_already_loaded_numpy_blas(self):
+        from participants.pretrained_policy import FORMAT, weight_shapes
+
+        mode = getattr(os, "RTLD_NOLOAD", None)
+        bundled_libs = Path(np.__file__).resolve().parents[1] / "numpy.libs"
+        library = next(bundled_libs.glob("libscipy_openblas64_*.so"), None)
+        if mode is None or library is None:
+            self.skipTest("requires the NumPy Linux wheel with bundled OpenBLAS")
+        blas = ctypes.CDLL(str(library), mode=mode)
+        set_threads = blas.scipy_openblas_set_num_threads64_
+        set_threads.argtypes = (ctypes.c_int,)
+        set_threads.restype = None
+        get_threads = blas.scipy_openblas_get_num_threads64_
+        get_threads.argtypes = ()
+        get_threads.restype = ctypes.c_int
+        self.addCleanup(set_threads, get_threads())
+        set_threads(2)
+        self.assertEqual(get_threads(), 2)
+        with tempfile.TemporaryDirectory() as directory:
+            weights = Path(directory)
+            arrays = {name: np.zeros(shape, dtype=np.float32) for name, shape in weight_shapes().items()}
+            np.savez(weights / CHECKPOINT, format=FORMAT, speed_cap=np.float32(3.2), **arrays)
+            Driver().load(weights)
+        self.assertEqual(get_threads(), 1)
 
 
 @unittest.skipUnless(

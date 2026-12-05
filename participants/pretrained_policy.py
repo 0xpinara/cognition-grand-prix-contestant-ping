@@ -1,6 +1,8 @@
 """Offline NumPy worker for the truncated ImageNet ResNet-18 starter."""
 
+import ctypes
 from functools import lru_cache
+import os
 from pathlib import Path
 
 import numpy as np
@@ -136,6 +138,23 @@ def predict(frame, speed_mps, weights):
     return _Inference().predict(frame, speed_mps, weights)
 
 
+def _limit_blas_threads():
+    mode = getattr(os, "RTLD_NOLOAD", None)
+    if mode is None:
+        return
+    # The worker imports NumPy before the policy; environment variables are too late.
+    bundled_libs = Path(np.__file__).resolve().parents[1] / "numpy.libs"
+    for library in bundled_libs.glob("libscipy_openblas64_*.so"):
+        try:
+            set_threads = ctypes.CDLL(str(library), mode=mode).scipy_openblas_set_num_threads64_
+        except (OSError, AttributeError):
+            continue
+        set_threads.argtypes = (ctypes.c_int,)
+        set_threads.restype = None
+        set_threads(1)
+        return
+
+
 class Driver:
     def load(self, weights_dir: Path | None) -> None:
         if weights_dir is None:
@@ -153,6 +172,7 @@ class Driver:
             if not 0 < self.speed_cap <= SPEED_SCALE:
                 raise ValueError(f"{CHECKPOINT}: invalid speed_cap")
         self.weights = weights
+        _limit_blas_threads()
         self.inference = _Inference()
         frame = np.zeros((240, 320, 3), dtype=np.uint8)
         for _ in range(3):
