@@ -194,6 +194,7 @@ def fit(shards, output, *, epochs, batch_size, seed, initial=None, device="cuda"
 
 
 def training_shards(path):
+    path = path.resolve()
     if not path.is_dir():
         return [path]
     shard_dir = path / "shards" if (path / "shards").is_dir() else path

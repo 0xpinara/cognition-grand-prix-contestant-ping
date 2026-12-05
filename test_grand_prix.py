@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -57,11 +58,17 @@ class GrandPrixStarterTest(unittest.TestCase):
             (root / "manifest.json").write_text(json.dumps({
                 "split": {"train": {"shards": [train.name]}, "test": {"shards": [test.name]}},
             }))
-            for path in (root, shards, train):
-                with (self.subTest(path=path), patch.object(gpu_train, "fit") as fit,
-                      patch("sys.argv", ["gpu_train", "fit", "--data", str(path), "--output", str(root / "out")])):
-                    gpu_train.main()
-                    self.assertEqual(fit.call_args.args[0], [train])
+            previous_dir = Path.cwd()
+            try:
+                os.chdir(shards)
+                for path in (root, shards, train, Path("."), Path(".."), Path(train.name)):
+                    with (self.subTest(path=path), patch.object(gpu_train, "fit") as fit,
+                          patch("sys.argv", ["gpu_train", "fit", "--data", str(path),
+                                             "--output", str(root / "out")])):
+                        gpu_train.main()
+                        self.assertEqual(fit.call_args.args[0], [train])
+            finally:
+                os.chdir(previous_dir)
 
     def test_entry_point_uses_wire_history_car_state_and_radar(self):
         weights = {name: np.zeros(shape, dtype=np.float32)
