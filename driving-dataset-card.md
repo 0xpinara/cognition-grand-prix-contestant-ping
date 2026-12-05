@@ -20,14 +20,21 @@ download is enabled, select **Download dataset**. No Hugging Face account
 or token is needed. If the download is unavailable, [generate Godot training
 data locally](TRAINING.md#train-for-grand-prix-v1).
 
-For race 1, the garage download shows the current pinned revision and its
-SHA-256. Use that release rather than an older ZIP or a mirror, record its
-revision, and verify the ZIP's SHA-256 against the garage before extracting:
+For race 1, use this pinned release (40 shards, 67,843 frames), not an older
+ZIP or a mirror:
+
+| Archive | `grand-prix-driving-dataset-expanded.zip` |
+| --- | --- |
+| Hugging Face revision | `06e1fb52918ce8dacbce09f97fd24e1268612b7a` |
+| Size | 2,579,837,959 bytes |
+| SHA-256 | `117be506f208c040af213bb5f9a352bba085869b53a8b009f860827d5c2af8ad` |
+
+Verify the ZIP before extracting:
 
 ```sh
 ZIP="$HOME/Downloads/grand-prix-driving-dataset-expanded.zip"
-sha256sum "$ZIP"
-unzip "$ZIP" -d "$HOME/gp-dataset"
+printf '%s  %s\n' '117be506f208c040af213bb5f9a352bba085869b53a8b009f860827d5c2af8ad' "$ZIP" \
+  | sha256sum -c - && unzip "$ZIP" -d "$HOME/gp-dataset"
 ```
 
 Verify the downloaded archives before training (Python 3.11+):
