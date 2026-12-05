@@ -48,13 +48,21 @@ has separate `tyre` and `pit` groups; these are not policy observation fields.
 ### Slipstream and dirty air
 
 [Slipstream and dirty air](https://github.com/Zakee47/cognition-grand-prix/pull/126)
-are scheduled to land before race 1. Following a moving car closely and in
-line can raise achievable speed on a straight; cornering in its wake can
-reduce grip. There are no new observation or action fields. Use
-`observation.opponents` to infer whether you're in a wake;
-`observation.situation.grip_fraction` reflects the grip reduction. The
-`slipstream_gain_mps` and `dirty_air_grip_loss` values are race telemetry,
-not policy inputs.
+are enabled in Grand Prix wheel-to-wheel racing. Following a moving car
+in line can add a tow on straights, subject to the race speed limit and
+any damage-related speed cap. There's no tow under yellow or when you
+lower your target to brake. The wake extends to a one-second gap
+(distance along the leading car's heading divided by the follower's speed).
+The tow is zero at gaps of 0.30 s or less; its close-gap multiplier ramps
+to 1.0 at 0.60 s, while the wake itself weakens with distance.
+Dirty air reduces cornering grip and can still apply at gaps too short
+for a tow. Solo practice and qualifying don't exercise these effects.
+
+There are no new observation or action fields. Use valid entries in
+`observation.opponents` to estimate whether you're in a wake.
+`observation.situation.grip_fraction` reflects overall grip, including
+dirty air, not the isolated aero loss. The per-car `slipstream_gain_mps`
+and `dirty_air_grip_loss` values are race telemetry, not policy inputs.
 
 Shared local races use a **50 ms wall-clock action deadline** by default. It
 covers the request/reply round trip, not just model inference. Load and warm
