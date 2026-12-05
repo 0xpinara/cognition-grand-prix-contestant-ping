@@ -13,6 +13,13 @@ The practice window is not the simulator's lap budget. An individual portal
 attempt has a 130-second simulated cutoff and can end early when the
 wall-clock window closes.
 
+The weekend workflow also applies to later rounds. Public weekends use
+Spielberg, Spa, Silverstone or Zandvoort; check the selected round and current
+cutoff in the garage. If a previous weekend runs long, the portal can shift
+the practice window to preserve its scheduled duration. Hidden weekends
+accept and preflight revisions but do not offer a preview on the private
+circuit. Revisions still lock automatically at the cutoff.
+
 Public portal practice exercises tyre wear, compound choice and physical pit
 stops. See the [policy fields and actions](SUBMISSION.md#tyres-and-pit-stops).
 On the receipt, **Run details** offers a team-only

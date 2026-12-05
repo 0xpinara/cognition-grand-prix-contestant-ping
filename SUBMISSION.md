@@ -99,20 +99,44 @@ Use the root URLs, not file links, branch URLs, tags, or shortened hashes.
 Grant the organizers access to both repositories if private; the Hugging Face
 model must not be gated. The portal issues a receipt and then checks access
 and exact revisions with both providers. Check the receipt for validation
-status. For race 1, you can replace the pins during portal practice; the
-latest entry locks automatically when qualifying starts.
+status. For Grand Prix weekends, you can replace the pins during the
+scheduled [practice window](PRACTICE.md#portal-practice); the latest entry
+locks automatically at the cutoff. Hidden rounds accept and preflight
+revisions during this window without a practice preview on the private circuit.
 
 ### Offline worker check
 
-From the full scoring checkout, use the `PY`, `STARTER` and `WEIGHTS` paths in
-[public Spielberg practice](PRACTICE.md#public-spielberg-practice). On Linux with
-unprivileged user/network namespaces enabled, run:
+Use an up-to-date scoring checkout and the `PY`, `STARTER` and `WEIGHTS` paths in
+[public Spielberg practice](PRACTICE.md#public-spielberg-practice). Set
+`STARTER` to an exported source tree without a `.git` directory (see the
+[local intake rehearsal](#local-intake-rehearsal)) and stage weights separately.
+Run the same static content checks as submission intake, without importing your policy:
+
+```sh
+"$PY" -m participants.check_submission --source "$STARTER" --weights "$WEIGHTS"
+```
+
+The default entry point is `driver:Drive`. Bind `Drive` explicitly in
+`driver.py`: define it, assign it, or re-export it by name (e.g.
+`from participants.my_policy import Driver as Drive`). A bare type annotation,
+wildcard import or dynamic-only export does not declare the binding for the
+static check. Passing it does not prove the policy will load.
+
+The command prints a local `sha256:…` weights tree digest. Pass
+`--weights-sha` to compare against a previously recorded local digest, or
+`--receipt path/to/receipt.json` to validate optional schema-1 portal-format
+receipt JSON and check its weights digest if it carries one. These checks
+do not verify remote revisions or access; the portal still checks the two
+40-character commit SHAs after receipt.
+
+To also execute your **trusted local policy**, use `--smoke` on Linux with
+unprivileged user/network namespaces enabled:
 
 ```sh
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" CUDA_VISIBLE_DEVICES= \
   OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 unshare -Urn \
   "$PY" -m participants.check_submission --source "$STARTER" --weights "$WEIGHTS" \
-  --entry-point driver:Drive
+  --entry-point driver:Drive --smoke
 ```
 
 This checks worker startup from your source tree, staged weights and two

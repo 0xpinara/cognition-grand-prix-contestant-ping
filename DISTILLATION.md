@@ -49,18 +49,19 @@ the training or race host is not required by the policy worker.
 Stage only `$OUT/models/student/distill.weights.npz` in the weights tree
 and use `participants.distill.policy:Driver` as a **local-only override**.
 From the **scoring checkout**, run the
-[offline worker check](SUBMISSION.md#offline-worker-check):
+[offline worker check](SUBMISSION.md#offline-worker-check) with
+`STAGED_SOURCE` pointing to an export of your starter source, not its Git checkout:
 
 ```sh
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" CUDA_VISIBLE_DEVICES= \
   OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 unshare -Urn \
-  "$PY" -m participants.check_submission --source "$STARTER" \
-  --weights "$OUT/models/student" --entry-point participants.distill.policy:Driver
+  "$PY" -m participants.check_submission --source "$STAGED_SOURCE" \
+  --weights "$OUT/models/student" --entry-point participants.distill.policy:Driver --smoke
 ```
 
 To submit this policy, expose that class in your source repository's
 `driver.py` with `from participants.distill.policy import Driver as Drive`.
-Repeat the check as `driver:Drive`, then
+Export the updated source and repeat the check as `driver:Drive`, then
 [submit the pinned GitHub source and Hugging Face model repositories](SUBMISSION.md#submit-in-the-team-garage).
 
 Set `ROOKIE_WEIGHTS` to the directory of your existing
