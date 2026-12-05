@@ -1,8 +1,30 @@
 # Practice a lap
 
-Run starter-track commands from this repository root.
+## Portal practice
+
+Race 1 has a **15-minute wall-clock practice window**. Open the
+[team garage](https://cognition-grand-prix.vercel.app/garage) and
+[submit both pinned repositories](SUBMISSION.md#submit-in-the-team-garage).
+Each practice attempt runs solo in its own isolated policy sandbox. You can
+resubmit before the cutoff; the latest entry locks automatically when
+qualifying starts. The race follows with the grid set by qualifying.
+
+The practice window is not the simulator's lap budget. An individual portal
+attempt has a 130-second simulated cutoff and can end early when the
+wall-clock window closes.
+
+Public portal practice exercises tyre wear, compound choice and physical pit
+stops. See the [policy fields and actions](SUBMISSION.md#tyres-and-pit-stops).
+On the receipt, **Run details** offers a team-only
+**Download practice telemetry (.jsonl.gz)** link when a trace is available.
+Its `tyre` group includes compound, wear, grip and tyre age; its `pit` group
+includes request and status, requested compound, completed stop count and
+pit events. These groups are recorded telemetry, not fields passed to your
+policy.
 
 ## Train and test on the starter track
+
+Run these commands from this repository root.
 
 ```sh
 python3 -m venv .venv
@@ -22,6 +44,8 @@ python -m participants.selftest
 
 ## Public Spielberg practice
 
+This is a trusted-local simulator run, not a portal practice attempt.
+
 The lightweight starter does not vendor the organizer simulator or the public
 Spielberg map cache. Follow the full scoring checkout's `SETUP.md`. Run the
 following **from the full scoring checkout root**, not from the exported starter.
@@ -40,17 +64,18 @@ export GODOT_BIN="$PWD/simulation/godot/dl/Godot_v4.6.3-stable_linux.x86_64"
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 xvfb-run -a "$PY" -m simulation.grand_prix.time_trial practice \
   --map Spielberg \
   --policy-cwd "$STARTER" \
-  --entry-point driver:drive \
+  --entry-point driver:Drive \
   --weights-dir "$WEIGHTS" \
   --telemetry-dir simulation/out/practice-telemetry \
   --out simulation/out/spielberg-practice.json
 ```
 
-Practice ends at a 130-second simulated cap by default. A clean result may
+Local practice on Spielberg has a default simulated cutoff of at least 130 seconds. A clean result may
 contain `{"status":"classified","valid_laps":1,"collision":false,"termination_reason":"cutoff"}`:
 the cutoff ended the session, but the completed valid lap still counts. A
 cutoff with no valid lap is a DNF. The optional telemetry contains speed,
-steering, target speed and lap events. Keep the worker's dependencies in the
+steering, target speed and lap events. This command does not enable the
+portal tyre and pit strategy loop. Keep the worker's dependencies in the
 simulator environment. The toy checkpoint is for the starter track, not Spielberg.
 
 `participants/spielberg_practice.py` is a small convenience wrapper for the same evaluator boundary. It does not change policy or scoring settings and does not submit anything to the competition.
