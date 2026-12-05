@@ -1265,9 +1265,8 @@ def train_from_dataset(
     manifest_path = Path(dataset_dir) / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     default_tracks = manifest["split"]["train"]["tracks"] if "split" in manifest else manifest["public_training_tracks"]
-    allowed_tracks = set(validate_public_tracks(
-        tracks or tuple(default_tracks),
-    ))
+    allowed_tracks = (set(validate_public_tracks(tracks)) if tracks
+                      else set(default_tracks).intersection(PUBLIC_TRAINING_TRACKS))
     selected_segments = set(segments)
     shard_paths = [
         Path(dataset_dir) / "shards" / entry["path"]

@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from driver import drive
-from participants import gpu_train
+from participants import driving_dataset, gpu_train
 from participants.driving_dataset import _encode_context
 from participants.gpu_policy import CHECKPOINT, CHECKPOINT_VERSION, IMAGE_SHAPE, NUM_CONTEXT, weight_shapes
 from participants.gpu_train import load_examples, previous_capture_shard
@@ -16,6 +16,20 @@ from simulation.grand_prix.wire import decode_message, decode_observation, encod
 
 
 class GrandPrixStarterTest(unittest.TestCase):
+    def test_rookie_fit_skips_ineligible_tracks_in_older_manifests(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "manifest.json").write_text(json.dumps({
+                "public_training_tracks": ["Spielberg", "RetiredCircuit"],
+                "shards": [{"path": f"{track}.npz", "map": track, "segment_type": "map_reference"}
+                           for track in ("Spielberg", "RetiredCircuit")],
+            }))
+            output = root / "weights" / "rookie.weights.npz"
+            with patch("participants.rookie.train", return_value={}) as fit:
+                report = driving_dataset.train_from_dataset(root, output)
+                fit.assert_called_once_with([root / "shards" / "Spielberg.npz"], output)
+            self.assertEqual(report["selected_tracks"], ["Spielberg"])
+
     def test_fit_uses_only_training_shards_from_expanded_dataset_directories(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
