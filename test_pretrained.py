@@ -58,3 +58,7 @@ class PretrainedTrainingTest(unittest.TestCase):
             action = worker.drive(Observation(frames[0], speeds[0].item(), 0, "practice"))
             self.assertAlmostEqual(action.steering_rad, float(np.clip(actual[0][0], -1, 1)) * 0.4)
             self.assertAlmostEqual(action.target_speed_mps, float(np.clip(actual[0][1] * 8, 0, 3.2)))
+            for tick, index in enumerate((1, 0, 1), start=1):
+                action = worker.drive(Observation(frames[index], speeds[index].item(), tick, "practice"))
+                self.assertAlmostEqual(action.steering_rad, float(np.clip(actual[index][0], -1, 1)) * 0.4)
+                self.assertAlmostEqual(action.target_speed_mps, float(np.clip(actual[index][1] * 8, 0, 3.2)))
