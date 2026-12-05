@@ -72,6 +72,59 @@ is no valid history.
 `--camera-backend numpy` is for legacy reproduction only. Do not mix
 legacy renderer data with Godot data by default.
 
+## Fine-tune a pretrained vision encoder
+
+This optional starter uses ImageNet ResNet-18 through its second residual
+stage. It downsamples the onboard RGB frame to 96×64, retains a spatial grid
+of features and adds measured speed to a small head that predicts steering
+and target speed. Start by fitting the head with the encoder frozen, then
+fine-tune the second residual stage at a lower learning rate. This is a
+camera-and-speed baseline, not a traffic or pit strategy.
+
+Download and verify the [private dataset](driving-dataset-card.md#download-and-verify).
+The trainer reads its manifest, respects the training split when present,
+and selects Godot map-reference and recovery shards from Spielberg, Spa,
+Silverstone and Zandvoort. Use repeatable `--track` and `--segment` flags
+to narrow the input further.
+
+From **this starter checkout**, use a separate CUDA training environment.
+Choose a matching PyTorch and torchvision build for your NVIDIA driver;
+this example uses CUDA 12.8. The first fit downloads ImageNet weights;
+export and worker startup use local files only.
+
+```sh
+STARTER="$PWD"
+SCORING="$HOME/gp-scoring"  # full Grand Prix scoring checkout
+OUT="$HOME/gp-pretrained"
+DATASET="$HOME/gp-dataset"  # directory with manifest.json and shards/
+python3 -m venv "$OUT/venv"
+TRAIN_PY="$OUT/venv/bin/python"
+"$TRAIN_PY" -m pip install --index-url https://download.pytorch.org/whl/cu128 \
+  torch==2.8.0 torchvision==0.23.0
+"$TRAIN_PY" -m pip install -r requirements.txt
+export PYTHONPATH="$SCORING" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+
+"$TRAIN_PY" -m participants.pretrained_train fit --dataset "$DATASET" \
+  --output "$OUT/pretrained.pt"
+"$TRAIN_PY" -m participants.pretrained_train export --checkpoint "$OUT/pretrained.pt" \
+  --output "$OUT/weights"
+```
+
+For a CPU smoke fit, add `--device cpu --limit-per-shard 16
+--warmup-epochs 1 --finetune-epochs 1` to the fit command. Stage only
+`weights/pretrained.weights.npz`, not the intermediate PyTorch checkpoint
+or the dataset. The exporter folds batch normalization into the convolution
+weights; the worker needs only NumPy and the simulator ABI. Export's
+`--speed-cap` sets a target-speed ceiling in m/s (default 3.2).
+
+Use `participants.pretrained_policy:drive` instead of `driver:drive` in the
+[offline submission check](SUBMISSION.md#offline-worker-check) and
+[Spielberg practice](PRACTICE.md#public-spielberg-practice), with
+`WEIGHTS="$OUT/weights"`. Read p50, p95 and max action round-trip latency
+in the result's telemetry summary and compare the max with the 50 ms race
+budget; practice itself does not enforce that race budget. Test at race load
+before relying on solo latency.
+
 ## Distill a GPU-trained teacher into a fast student
 
 Use the [offline distillation recipe](DISTILLATION.md) to train a larger
