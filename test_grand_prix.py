@@ -16,6 +16,22 @@ from simulation.grand_prix.wire import decode_message, decode_observation, encod
 
 
 class GrandPrixStarterTest(unittest.TestCase):
+    def test_race_godot_honors_explicit_recording_stride(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            for options, expected in (([], 8), (["--race-stride", "1"], 1)):
+                args = ["driving_dataset", "generate", "--expanded", "--track", "Spielberg",
+                        "--segment", "race_godot", "--output", directory, *options]
+                with (self.subTest(options=options), patch("sys.argv", args), patch("builtins.print"),
+                      patch.object(driving_dataset, "build_dataset", return_value={}) as build,
+                      patch.object(driving_dataset, "_generate_race_traffic_tyrewear_shard") as generate):
+                    driving_dataset.main()
+                    driving_dataset._run_shard_job(
+                        ("Spielberg", "race_godot", 100), output_dir=output, map_dir=None,
+                        cfg=build.call_args.kwargs["config"],
+                    )
+                    self.assertEqual(generate.call_args.kwargs["record_stride"], expected)
+
     def test_rookie_fit_skips_ineligible_tracks_in_older_manifests(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

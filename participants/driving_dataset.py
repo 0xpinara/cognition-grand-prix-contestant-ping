@@ -1314,7 +1314,8 @@ def main() -> int:
     gen.add_argument("--recovery-episode-ticks", type=int, default=60)
     gen.add_argument("--race-cars", type=int, default=4)
     gen.add_argument("--race-laps", type=int, default=2)
-    gen.add_argument("--race-stride", type=int, default=2, help="record every Nth control tick")
+    gen.add_argument("--race-stride", type=int,
+                     help="record every Nth control tick (default: 8 for race_godot, 2 for other races)")
     gen.add_argument("--overtake-episodes", type=int, default=40)
 
     trn = subparsers.add_parser("train", help="train a from-scratch Rookie checkpoint from dataset shards")
@@ -1330,6 +1331,8 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.command == "generate":
+        if args.race_stride is not None and args.race_stride < 1:
+            parser.error("--race-stride must be positive")
         cfg = DatasetConfig(
             tracks=tuple(args.tracks) if args.tracks else PUBLIC_TRAINING_TRACKS,
             segments=tuple(args.segments) if args.segments else EXPANDED_SEGMENTS if args.expanded else SEGMENTS,
@@ -1343,7 +1346,8 @@ def main() -> int:
             recovery_episode_ticks=args.recovery_episode_ticks,
             race_cars=args.race_cars,
             race_laps=args.race_laps,
-            race_stride=args.race_stride,
+            race_stride=DatasetConfig.race_stride if args.race_stride is None else args.race_stride,
+            godot_stride=DatasetConfig.godot_stride if args.race_stride is None else args.race_stride,
             overtake_episodes=args.overtake_episodes,
             camera_backend=args.camera_backend,
         )
