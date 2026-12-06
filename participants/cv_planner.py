@@ -211,3 +211,127 @@ class Driver:
 
 
 drive = Driver().drive
+
+
+def _corridor(frame: np.ndarray, calibration=(), occluders=()) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Same trace as _centerline, plus the drivable lateral span of every strip: returns
+    (distances, centers, lows, highs). An edge clipped by the camera's field of view is reported at the
+    clipped (visible) position, so the span never extends past road the camera has actually seen."""
+    h, w = frame.shape[:2]
+    flat_idx, visible = _ground_flat(h, w, *calibration)
+    firsts, lasts = _ground_bounds(h, w, *calibration)
+    samples = frame.reshape(-1, 3)[flat_idx]
+    red = samples[:, :, 0]
+    green = samples[:, :, 1]
+    blue = samples[:, :, 2]
+    rg_diff = np.maximum(red, green) - np.minimum(red, green)
+    bg_diff = np.maximum(blue, green) - np.minimum(blue, green)
+    road = visible & (rg_diff <= 23) & (bg_diff <= 26) & (green >= 14) & (green <= 245)
+
+    n_strips = road.shape[0]
+    padded = np.zeros((n_strips, road.shape[1] + 2), dtype=bool)
+    padded[:, 1:-1] = road
+    transitions = padded[:, 1:] != padded[:, :-1]
+
+    centers, span_lo, span_hi = [], [], []
+    previous = 0.0
+    for idx in range(n_strips):
+        edges = np.flatnonzero(transitions[idx])
+        if edges.size == 0:
+            break
+        if edges.size > 2:
+            gaps = edges[2::2] - edges[1:-1:2]
+            join_mask = gaps <= 5
+            if occluders:
+                d = float(_DISTANCES[idx])
+                gap_los = _LATERAL[edges[1:-1:2] - 1]
+                gap_his = _LATERAL[edges[2::2]]
+                for olon, olat, ohlen, ohwid in occluders:
+                    if d >= max(0.9, olon - ohlen - 0.5):
+                        scale = d / max(olon, 0.5)
+                        lat_s = olat * scale
+                        hw_s = (ohwid + 0.22) * max(1.0, scale)
+                        join_mask |= (gap_his >= lat_s - hw_s) & (gap_los <= lat_s + hw_s)
+            join = np.flatnonzero(join_mask)
+            if join.size:
+                mask = np.ones(edges.size, dtype=bool)
+                mask[2 * join + 1] = False
+                mask[2 * join + 2] = False
+                edges = edges[mask]
+        lows = _LATERAL[edges[::2]]
+        highs = _LATERAL[edges[1::2] - 1]
+        broad = (highs - lows) >= 0.35
+        if not broad.all():
+            lows, highs = lows[broad], highs[broad]
+        if lows.size == 0:
+            break
+        if lows.size == 1:
+            g0 = max(lows[0] - previous, previous - highs[0])
+            if g0 > 0.4:
+                break
+            low, high = float(lows[0]), float(highs[0])
+        else:
+            gap = np.maximum(lows - previous, previous - highs)
+            index = int(np.argmin(gap + 0.15 * np.abs((lows + highs) * 0.5 - previous)))
+            if gap[index] > 0.4:
+                break
+            low, high = float(lows[index]), float(highs[index])
+        first, last = float(firsts[idx]), float(lasts[idx])
+        if low == first and high == last:
+            minimum_center = high - _HALF_WIDTH
+            maximum_center = low + _HALF_WIDTH
+            center = (min(maximum_center, max(minimum_center, previous))
+                      if minimum_center <= maximum_center else previous)
+        elif low == first:
+            center = high - _HALF_WIDTH
+        elif high == last:
+            center = low + _HALF_WIDTH
+        else:
+            center = (low + high) * 0.5
+        if centers and abs(center - previous) > 0.65:
+            break
+        centers.append(center)
+        span_lo.append(low)
+        span_hi.append(high)
+        previous = center
+    n = len(centers)
+    return _DISTANCES[:n], np.asarray(centers), np.asarray(span_lo), np.asarray(span_hi)
+
+
+@lru_cache(maxsize=64)
+def _bending(n: int, spacing: float, center_weight: float) -> np.ndarray:
+    """Normal matrix of sum((y[i-1] - 2 y[i] + y[i+1]) / h^2)^2 + w * sum((y - c)^2)."""
+    d2 = np.zeros((n - 2, n))
+    for i in range(n - 2):
+        d2[i, i:i + 3] = (1.0, -2.0, 1.0)
+    return d2.T @ d2 / spacing ** 4 + center_weight * np.eye(n)
+
+
+def racing_line(x: np.ndarray, center: np.ndarray, low: np.ndarray, high: np.ndarray, margin: float,
+                center_weight: float = 0.5, passes: int = 5) -> np.ndarray:
+    """Receding-horizon racing line inside the visible road: the line through the traced strips that
+    minimises squared curvature plus `center_weight` x squared offset from the centre, with every strip
+    kept inside [low + margin, high - margin] (the centre where the span is narrower than 2 * margin).
+    On a straight it is the centre line; ahead of a bend it moves to the outside, through the bend it
+    cuts toward the inside and it straightens toward the exit. Small dense active-set solve (n <= 37)."""
+    n = len(x)
+    if n < 6:
+        return center
+    lb = np.minimum(low + margin, center)
+    ub = np.maximum(high - margin, center)
+    a = _bending(n, float(x[1] - x[0]), float(center_weight))
+    b = center_weight * center
+    fixed = np.zeros(n, dtype=bool)
+    value = np.zeros(n)
+    y = center.astype(np.float64)
+    for _ in range(passes):
+        free = ~fixed
+        rhs = b[free] - a[np.ix_(free, fixed)] @ value[fixed]
+        y = value.copy()
+        y[free] = np.linalg.solve(a[np.ix_(free, free)], rhs)
+        low_hit, high_hit = free & (y < lb - 1e-9), free & (y > ub + 1e-9)
+        if not (low_hit.any() or high_hit.any()):
+            break
+        value[low_hit], value[high_hit] = lb[low_hit], ub[high_hit]
+        fixed |= low_hit | high_hit
+    return np.clip(y, lb, ub)

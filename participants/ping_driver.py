@@ -24,7 +24,7 @@ from simulation.grand_prix.policy import Action, Observation
 
 from .cv_planner import road_edges_near
 from .pretrained_policy import _limit_blas_threads
-from .cv_planner import _centerline
+from .cv_planner import _centerline, _corridor, racing_line
 from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT, Policy as RookiePolicy, camera_features, \
     features_from_centerline
 from .track_model import load_track_policy
@@ -92,6 +92,34 @@ class SafetyConfig:
     active_overtaking: bool = False      # False: never start a pass (predictive avoidance stays on)
     overtake_strict: bool = False        # pass only non-drifting cars with >= 0.45 m edge room; abort on drift
     gc_refreeze_ticks: int = 600         # O(1) gc.freeze() every 30 s (0 = off), see drive()
+    # GP4: racing line. The learned steering follows a minimum-curvature line inside the visible road
+    # instead of the centre line (cv_planner.racing_line); off by default (= GP3 primary exactly).
+    racing_line: bool = False
+    line_margin_m: float = 0.33          # car half-width 0.155 m + 0.175 m kept from every visible edge
+    line_center_weight: float = 0.5      # pull toward the centre (higher = closer to the centre line)
+    line_in_race: bool = True            # also in races, but only in clear air (blends out near cars)
+    # GP4: understeer-aware cornering cap. The single-track model needs steering = curvature x (L + K v^2):
+    # the kinematic estimate tan(steer) / L overstates the path curvature by (1 + K v^2 / L), 54 % at
+    # 8 m/s with the simulator's tyres (K = (1/C_Sf - 1/C_Sr) / (mu g) = 0.0028 rad per m/s^2).
+    # 0 = kinematic estimate (GP3 primary exactly).
+    understeer_k: float = 0.0
+    # GP4: sight-distance cap. Never faster than the car can slow, within the road the camera has traced,
+    # to a speed that takes a sharp unseen corner: v <= sqrt(v_end^2 + 2 b (x_end - 0.15 v)), applied when
+    # the trace ends closer than vis_range_m (a hairpin after a straight shrinks the trace to 2-4 m while
+    # the car is still straight, so the braking happens before turn-in instead of braking while turning,
+    # which spins the single-track car). 0 = off (GP3 primary exactly).
+    vis_end_speed_mps: float = 0.0
+    vis_brake_mps2: float = 6.0
+    vis_range_m: float = 6.0
+    vis_straight_steer_rad: float = 0.0  # > 0: only while |steering| is below this (approach on a straight)
+    # Devin's GP4 racecraft guards (devin/gp4-racecraft 145e0f2), ported behind flags (off = GP3 primary):
+    # hazard_gating: the conservative traffic envelope also engages on low grip (< 0.72), worn tyres
+    # (> 0.65), damage (>= 0.20), two or more track-limit strikes (three race breaches = penalty), no
+    # visible road, pit entry/exit, and after missed actions; "not_required" counts as on-track.
+    # miss_recovery: a tick gap of >= 2 (stale command held) widens steering recovery for 2 ticks and the
+    # opponent-track matching gate scales with the gap.
+    hazard_gating: bool = False
+    miss_recovery: bool = False
 
 
 def _finite(value, default: float) -> float:
@@ -161,9 +189,11 @@ class Driver:
         self._overtake_ticks = 0
         self._opp_tracks: list[tuple[float, float, float, float]] = []
         self._traffic = 0.0
+        self._miss_recovery = 0
         self._last_tick = -1
         self._geometry = None
         self._jitter = 0.0
+        self._in_pit = False
 
     # ----------------------------------------------------------------- lifecycle
     def load(self, weights_dir: Path | None) -> None:
@@ -283,12 +313,16 @@ class Driver:
         self._geometry = None
         if self._rookie is not None:
             occluders = self._occluders(observation)
-            if not (cfg.boost or cfg.predictive or cfg.adaptive_lat or self._cnn is not None):
+            if not (cfg.boost or cfg.predictive or cfg.adaptive_lat or self._cnn is not None or cfg.racing_line
+                    or cfg.vis_end_speed_mps > 0.0):
                 features = camera_features(observation.frame, speed, occluders=occluders)
                 if features is None:
                     return None
                 return self._rookie.predict(*features)
-            x, y = _centerline(observation.frame, occluders=occluders)
+            if cfg.racing_line:
+                x, y = self._line(observation, occluders)
+            else:
+                x, y = _centerline(observation.frame, occluders=occluders)
             rookie = None
             if len(x):
                 self._geometry = (x, y)
@@ -302,6 +336,30 @@ class Driver:
         if self._track is not None:
             return self._track.act(observation.frame)
         raise RuntimeError("Driver.load(weights_dir) must be called before drive()")
+
+    def _line(self, observation: Observation, occluders) -> tuple[np.ndarray, np.ndarray]:
+        """Traced strips and the line to follow: the racing line in clear air, the centre line in the pit
+        lane, near any car (immediately) and while traffic decays (blended), or if the solve fails."""
+        cfg = self.config
+        x, center, low, high = _corridor(observation.frame, occluders=occluders)
+        if len(x) < 6 or self._in_pit:
+            return x, center
+        strength = 1.0
+        if getattr(observation, "phase", "") == "race":
+            if not cfg.line_in_race or any(-cfg.traffic_zone_behind_m <= lon <= cfg.traffic_zone_ahead_m
+                                           and abs(lat) <= cfg.traffic_zone_lat_m
+                                           for lon, lat in self._valid_cars(observation)):
+                return x, center
+            strength = 1.0 - min(1.0, self._traffic)
+        if strength <= 0.0:
+            return x, center
+        try:
+            line = racing_line(x, center, low, high, cfg.line_margin_m, cfg.line_center_weight)
+        except Exception:
+            return x, center
+        if not np.all(np.isfinite(line)):
+            return x, center
+        return x, center + strength * (line - center)
 
     def drive(self, observation: Observation) -> Action:
         with np.errstate(all="ignore"):                      # no warning machinery inside a timed tick
@@ -352,12 +410,19 @@ class Driver:
         cfg = self.config
         tick = getattr(observation, "tick", None)
         dt = 0.05
+        missed = False
         if isinstance(tick, int):
             if tick == 0 and self._last_tick > 0:
                 self._reset_state()
             elif self._last_tick >= 0 and tick > self._last_tick:
-                dt = min(0.25, max(0.02, 0.05 * (tick - self._last_tick)))
+                gap_ticks = tick - self._last_tick
+                if cfg.miss_recovery and gap_ticks >= 2:
+                    missed = True
+                    self._miss_recovery = max(self._miss_recovery, 6)
+                dt = min(0.25, max(0.02, 0.05 * gap_ticks))
             self._last_tick = tick
+        if self._miss_recovery > 0 and not missed:
+            self._miss_recovery -= 1
 
         speed_now = max(0.0, _finite(observation.speed_mps, 0.0))
         base = self._model(observation)
@@ -368,6 +433,8 @@ class Driver:
             speed_target = _finite(base[1], cfg.no_road_speed_mps)
 
         step = cfg.steer_rate_rad
+        if self._miss_recovery >= 4:                         # a stale command was held for 100-150 ms
+            step *= 1.4
         steer = float(np.clip(steer_target, self._steer - step, self._steer + step))
 
         try:
@@ -402,10 +469,12 @@ class Driver:
         # after stuck_ticks; a positively identified pit-lane/box state never passes; any unknown
         # state is not assumed safe and waits 6x stuck_ticks (18 s), so it cannot deadlock either.
         on_track = pit_status in ("none", "", "track", "on_track", "racing", "requested", "queued", "pending",
-                                  "open", "closed", "window_open", "window_closed", "available", "unavailable")
+                                  "open", "closed", "window_open", "window_closed", "available", "unavailable") \
+            or (cfg.hazard_gating and pit_status == "not_required")
         in_pit = (not on_track) and any(word in pit_status for word in (
             "lane", "box", "servic", "pitting", "in_pit", "entry", "entering", "exit"))
         pass_wait = cfg.stuck_ticks * (1 if on_track else 6)
+        self._in_pit = in_pit
 
         if self._pass_side:                                  # slow pass around a car that stopped
             self._pass_ticks += 1
@@ -520,7 +589,11 @@ class Driver:
 
         steer = float(np.clip(steer, steer_low, steer_high))
 
-        tau = self._traffic_level(observation, in_pit) if cfg.traffic_aware else 0.0
+        hazard = in_pit
+        if cfg.hazard_gating:
+            hazard = (in_pit or self._miss_recovery > 0 or grip < 0.72 or wear > 0.65 or damage >= 0.20
+                      or strikes >= 2 or base is None or pit_status in ("pit_entry", "pit_exit"))
+        tau = self._traffic_level(observation, hazard) if cfg.traffic_aware else 0.0
         base_pace = cfg.race_pace if getattr(observation, "phase", "") == "race" else cfg.pace
         if tau > 0.0 and cfg.traffic_pace < base_pace:
             base_pace += tau * (cfg.traffic_pace - base_pace)
@@ -539,7 +612,9 @@ class Driver:
                                             cfg.boost_brake_mps2 * g, vmax, vmax))
         speed = paced * math.sqrt(g) * max(0.5, 1.0 - cfg.damage_slowdown * damage)
         eff_steer = max(abs(steer), abs(steer_target))
-        curvature = math.tan(min(MAX_STEER_RAD, eff_steer)) / WHEELBASE_M
+        # Near cars (tau -> 1) the cap reverts to the kinematic estimate the GP3 primary raced with.
+        understeer = max(0.0, cfg.understeer_k) * (1.0 - tau)
+        curvature = math.tan(min(MAX_STEER_RAD, eff_steer)) / (WHEELBASE_M + understeer * speed_now ** 2)
         a_lat = cfg.race_lateral_accel_mps2 if (race and cfg.race_lateral_accel_mps2 > 0) else cfg.lateral_accel_mps2
         if tau > 0.0 and cfg.traffic_lateral_accel_mps2 < a_lat:
             a_lat += tau * (cfg.traffic_lateral_accel_mps2 - a_lat)
@@ -553,6 +628,11 @@ class Driver:
         if cfg.predictive and geometry is not None:
             speed = min(speed, visible_plan(*geometry, speed_now, cfg.predictive_lat_mps2 * g,
                                             cfg.predictive_brake_mps2 * g, vmax, None))
+        if cfg.vis_end_speed_mps > 0.0 and geometry is not None and len(geometry[0]) \
+                and geometry[0][-1] < cfg.vis_range_m \
+                and (cfg.vis_straight_steer_rad <= 0.0 or abs(self._steer) < cfg.vis_straight_steer_rad):
+            room = max(0.0, float(geometry[0][-1]) - 0.15 * speed_now)
+            speed = min(speed, math.sqrt(cfg.vis_end_speed_mps ** 2 * g + 2.0 * cfg.vis_brake_mps2 * g * room))
         if damage >= 0.7:
             speed = min(speed, 2.5)
 
@@ -646,7 +726,8 @@ class Driver:
 
     def _match_track(self, lon: float, lat: float, prev_tracks: list[tuple[float, float, float, float]],
                      used: set[int], dt: float) -> tuple[float, float]:
-        best_i, best_d2 = -1, 0.85 * 0.85
+        max_d = 0.85 * max(1.0, dt / 0.05) if self.config.miss_recovery else 0.85
+        best_i, best_d2 = -1, max_d * max_d
         for i, (plon, plat, _, _) in enumerate(prev_tracks):
             if i in used:
                 continue

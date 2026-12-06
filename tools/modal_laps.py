@@ -52,7 +52,9 @@ def lap(job: dict) -> dict:
     cmd = [sys.executable, "-I", "/root/src/tools/lap_runner.py", "--policy-dir", "/root/src",
            "--weights", f"/root/{Path(job['weights']).name}", "--track", track, "--seed", str(job["seed"]),
            f"--start={job['start']}", "--perturb", job.get("perturb", "none"), "--synth-dir", synth,
-           "--config-json", json.dumps(job.get("config", {})), "--size", job.get("size", "160x120")]
+           "--config-json", json.dumps(job.get("config", {})), "--size", job.get("size", "160x120"),
+           "--miss-rate", str(job.get("miss_rate", 0.0)), "--miss-len", str(job.get("miss_len", 2)),
+           "--phase", job.get("phase", "practice")]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1700)
     try:
         row = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -64,7 +66,7 @@ def lap(job: dict) -> dict:
 
 @app.local_entrypoint()
 def main(variants: str, out: str, tracks: str = "dev", seeds: str = "0", starts: str = "0:0", perturbs: str = "none",
-         size: str = "160x120"):
+         size: str = "160x120", miss_rate: float = 0.0, miss_len: int = 2, phase: str = "practice"):
     import sys
     sys.path.insert(0, str(ROOT / "tools"))
     from gp3_sweep import DEV, HOLDOUT, summarise
@@ -73,7 +75,7 @@ def main(variants: str, out: str, tracks: str = "dev", seeds: str = "0", starts:
     names = (DEV if tracks == "dev" else HOLDOUT if tracks == "holdout" else DEV4 if tracks == "dev4"
              else SEAL4 if tracks == "seal4" else tracks.split(","))
     jobs = [{"variant": n, "config": v.get("config", {}), "weights": v["weights"], "track": t, "seed": int(s), "start": st,
-             "perturb": pb, "size": size}
+             "perturb": pb, "size": size, "miss_rate": miss_rate, "miss_len": miss_len, "phase": phase}
             for t in names for s in seeds.split(",") for st in starts.split(";") for pb in perturbs.split(",")
             for n, v in spec.items()]
     rows = list(lap.map(jobs, order_outputs=True))

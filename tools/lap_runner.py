@@ -59,6 +59,10 @@ def main():
     parser.add_argument("--cutoff", type=float, default=220.0)
     parser.add_argument("--config-json", default="", help="SafetyConfig overrides for participants.ping_driver")
     parser.add_argument("--size", default="160x120", help="camera WIDTHxHEIGHT; the official worker sends 320x240")
+    parser.add_argument("--miss-rate", type=float, default=0.0,
+                        help="per-tick probability that the next --miss-len actions miss the deadline (command held)")
+    parser.add_argument("--miss-len", type=int, default=2)
+    parser.add_argument("--phase", default="practice", help="observation.phase given to the driver (race = race limits, clear air)")
     args = parser.parse_args()
 
     sys.path.insert(0, str(args.policy_dir.resolve()))
@@ -87,9 +91,21 @@ def main():
     if hasattr(policy, "load"):
         policy.load(args.weights.resolve())
     transform, rng = PERTURB[args.perturb], np.random.default_rng(args.seed)
+    miss_rng = np.random.default_rng(10_000 + args.seed)
     trace, latency = [], []
+    held = {"action": None, "left": 0, "missed": 0}
 
     def drive(observation):
+        if args.phase != "practice":
+            observation = replace(observation, phase=args.phase)
+        if held["left"] > 0 and held["action"] is not None:      # deadline missed: simulator holds the command
+            held["left"] -= 1
+            held["missed"] += 1
+            return held["action"]
+        if args.miss_rate > 0 and held["action"] is not None and miss_rng.random() < args.miss_rate:
+            held["left"] = args.miss_len - 1
+            held["missed"] += 1
+            return held["action"]
         if transform is not None:
             frame = np.clip(transform(observation.frame.astype(np.float32), rng), 0, 255).astype(np.uint8)
             observation = replace(observation, frame=frame, previous_frame=None)
@@ -97,6 +113,7 @@ def main():
         action = policy.drive(observation) if hasattr(policy, "drive") else policy(observation)
         latency.append((time.perf_counter() - t0) * 1e3)
         trace.append((observation.speed_mps, action.steering_rad, action.target_speed_mps))
+        held["action"] = action
         return action
 
     width, height = (int(v) for v in args.size.lower().split("x"))
@@ -107,7 +124,7 @@ def main():
     dsteer = np.diff(steer)
     moves = dsteer[np.abs(dsteer) > 0.005]
     flips = int(np.sum(np.sign(moves[1:]) != np.sign(moves[:-1]))) if len(moves) > 1 else 0
-    print(json.dumps({**result, "seed": args.seed, "start": args.start, "perturb": args.perturb, "size": args.size,
+    print(json.dumps({**result, "seed": args.seed, "start": args.start, "perturb": args.perturb, "size": args.size, "missed_actions": held["missed"], "phase": args.phase,
                       "steer_jitter": round(float(np.mean(np.abs(dsteer))), 4) if len(dsteer) else 0.0,
                       "steer_flips_per_s": round(flips / max(len(arr) / 20.0, 1e-9), 3),
                       "speed_mean": round(float(speed.mean()), 3),
