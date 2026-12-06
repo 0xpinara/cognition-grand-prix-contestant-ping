@@ -25,7 +25,7 @@ from .pretrained_policy import _limit_blas_threads
 from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT, Policy as RookiePolicy, camera_features
 from .track_model import load_track_policy
 from .tyre_strategy import (
-    COMPOUNDS, DEFAULT_COMPOUND_SPECS, _grip_at_wear, _stint_score, choose_pit_compound,
+    COMPOUNDS, DEFAULT_COMPOUND_SPECS, _grip_at_wear, choose_pit_compound,
     choose_starting_tyre as default_starting_tyre,
 )
 
@@ -40,7 +40,8 @@ MAX_SPEED_MPS = 6.8
 
 @dataclass(frozen=True)
 class SafetyConfig:
-    pace: float = 1.0                  # multiplier on the model's target speed
+    pace: float = 1.3                  # multiplier on the model's target speed in solo phases
+    race_pace: float = 1.2             # multiplier when observation.phase == "race" (traffic)
     lateral_accel_mps2: float = 5.0    # cornering cap at full grip, from commanded curvature
     steer_rate_rad: float = 0.15       # max steering change per control tick (20 Hz)
     headway_s: float = 0.6             # following time gap to a car in our path
@@ -50,7 +51,7 @@ class SafetyConfig:
     radar_range_m: float = 15.0
     alongside_clearance_m: float = 0.25
     alongside_slowdown: float = 0.75   # speed factor when a car blocks our steering side
-    strike_penalty: float = 0.04       # pace reduction per track-limit strike
+    strike_penalty: float = 0.06       # pace reduction per track-limit strike (5 strikes = black flag)
     min_pace: float = 0.80
     damage_slowdown: float = 0.6
     no_road_speed_mps: float = 1.0
@@ -65,27 +66,9 @@ def _finite(value, default: float) -> float:
 
 
 def plan_pit_lap(race_info: dict) -> int:
-    """Lap on which to start requesting the mandatory stop: never left to the end of the window."""
-    total = max(2, int(_finite(race_info.get("total_laps"), 10)))
-    start = max(1, int(_finite(race_info.get("pit_window_start_lap"), 2)))
-    end = max(start, min(total - 1, int(_finite(race_info.get("pit_window_end_lap"), total - 1))))
-    latest = start + (end - start) // 2
-    specs = race_info.get("compounds") or DEFAULT_COMPOUND_SPECS
-    length = _finite(race_info.get("track_length_m"), 400.0)
-    degradation = _finite(race_info.get("track_degradation"), 1.0)
-    try:
-        best, best_score = start, -math.inf
-        for lap in range(start, latest + 1):
-            score = max(
-                _stint_score(first, lap, length, degradation, total, specs)
-                + _stint_score(second, max(1, total - lap), length, degradation, total, specs)
-                for first in COMPOUNDS for second in COMPOUNDS if first != second
-            )
-            if score > best_score:
-                best, best_score = lap, score
-        return best
-    except Exception:
-        return start
+    """First lap of the pit window: a car that never pits scores zero, so the mandatory stop is
+    requested as soon as it is allowed and kept requested until it has been served."""
+    return max(1, int(_finite(race_info.get("pit_window_start_lap"), 2)))
 
 
 class Driver:
@@ -168,7 +151,8 @@ class Driver:
         limit, steer_low, steer_high = self._radar(observation, speed_now, steer)
         steer = float(np.clip(steer, steer_low, steer_high))
 
-        pace = max(cfg.min_pace, cfg.pace - cfg.strike_penalty * strikes)
+        base_pace = cfg.race_pace if getattr(observation, "phase", "") == "race" else cfg.pace
+        pace = max(min(cfg.min_pace, base_pace), base_pace - cfg.strike_penalty * strikes)
         speed = speed_target * pace * math.sqrt(min(1.0, grip)) * max(0.5, 1.0 - cfg.damage_slowdown * damage)
         curvature = math.tan(abs(steer)) / WHEELBASE_M
         speed = min(speed, math.sqrt(cfg.lateral_accel_mps2 * min(1.0, grip) / max(curvature, 1e-3)), limit)

@@ -19,7 +19,7 @@ class StubDriver(Driver):
     """Driver with a fixed model output so the safety layer can be tested in isolation."""
 
     def __init__(self, output, config=None):
-        super().__init__(config)
+        super().__init__(config or SafetyConfig(pace=1.0, race_pace=1.0))
         self.output = output
 
     def _model(self, observation):
@@ -99,10 +99,9 @@ class RadarTest(unittest.TestCase):
 
 
 class PitTest(unittest.TestCase):
-    def test_mandatory_stop_is_planned_early_in_the_window(self):
-        lap = plan_pit_lap(RACE_INFO)
-        self.assertGreaterEqual(lap, 2)
-        self.assertLessEqual(lap, 5)
+    def test_mandatory_stop_is_requested_when_the_window_opens(self):
+        self.assertEqual(plan_pit_lap(RACE_INFO), 2)
+        self.assertEqual(plan_pit_lap({}), 2)
 
     def test_requests_stop_with_a_different_compound(self):
         policy = StubDriver((0.0, 4.0))
@@ -124,7 +123,16 @@ class PitTest(unittest.TestCase):
         policy = StubDriver((0.0, 4.0))
         policy.choose_starting_tyre(RACE_INFO)
         worn = CarState(tyre_wear=0.8, tyre_compound="medium")
-        self.assertTrue(policy.drive(observe(situation=situation(2), car_state=worn)).pit_request)
+        self.assertFalse(policy.drive(observe(situation=situation(1))).pit_request)
+        self.assertTrue(policy.drive(observe(situation=situation(1), car_state=worn)).pit_request)
+
+    def test_request_is_held_with_the_same_compound_until_served(self):
+        policy = StubDriver((0.0, 4.0))
+        policy.choose_starting_tyre(RACE_INFO)
+        first = policy.drive(observe(situation=situation(2)))
+        later = policy.drive(observe(situation=situation(3)))
+        self.assertTrue(first.pit_request and later.pit_request)
+        self.assertEqual(first.pit_compound, later.pit_compound)
 
 
 class SpeedTest(unittest.TestCase):
@@ -151,6 +159,13 @@ class SpeedTest(unittest.TestCase):
     def test_no_visible_road_crawls(self):
         action = StubDriver(None).drive(observe())
         self.assertEqual(action.target_speed_mps, SafetyConfig().no_road_speed_mps)
+
+    def test_race_phase_uses_race_pace(self):
+        policy = StubDriver((0.0, 4.0), SafetyConfig(pace=1.3, race_pace=1.1))
+        race = policy.drive(observe()).target_speed_mps
+        solo = policy.drive(Observation(FRAME, 4.0, 11, "practice")).target_speed_mps
+        self.assertAlmostEqual(race, 4.4)
+        self.assertAlmostEqual(solo, 5.2)
 
     def test_steering_changes_are_rate_limited(self):
         policy = StubDriver((0.4, 3.0))

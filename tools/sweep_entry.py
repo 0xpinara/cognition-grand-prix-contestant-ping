@@ -5,7 +5,7 @@ from participants.ping_driver import Driver, SafetyConfig
 def _variant(pace: float):
     class Variant(Driver):
         def __init__(self) -> None:
-            super().__init__(SafetyConfig(pace=pace))
+            super().__init__(SafetyConfig(pace=pace, race_pace=pace))
     Variant.__name__ = f"Pace{round(pace * 100):03d}"
     return Variant
 
