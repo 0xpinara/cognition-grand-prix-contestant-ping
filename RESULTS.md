@@ -1,97 +1,136 @@
 # Team PING — GP2 (Silverstone) results log
 
-Branch `ping-gp2`. All numbers below were produced on an Apple M2 (CPU only) on 2026-12-05 with
+Branch `ping-gp2`. All numbers were produced on an Apple M2 (CPU only) on 2026-12-05 with
 Python 3.12.14, NumPy 2.3.5, gp-sim 0.1.0 (local clone, commit `e91c1b4`) and the pinned garage
 dataset (`grand-prix-driving-dataset-expanded`, 40 shards, all SHA-256 hashes verified).
 
-## Deployable checkpoints (weights live outside this repository)
+## What to submit
 
-| Model | File | SHA-256 | How it was made |
+| Option | Source | Weights repo contents | When to use |
 | --- | --- | --- | --- |
-| **rookie-godot** (deployed) | `rookie.weights.npz` (6.9 KB) | `a30550b3…683791d5d` | `tools/train_rookie_godot.py`, Godot `map_reference,recovery,corner,crash_recovery` shards of the **train** split (Spielberg, Spa, Silverstone), mirror augmentation, 34,482 examples |
-| track baseline (fallback) | `track.weights.npz` (220 KB) | `68da098c…bfe5ff5e` | `tools/train_track.py` = TRAINING.md "Train for Grand Prix v1", seed 42, 1,536 samples |
+| **A (recommended)** | `ping-gp2` HEAD: PING driver, pace 1.3 solo / 1.2 race | `rookie.weights.npz` (rookie-godot) | default |
+| B (conservative) | `ping-gp2-conservative` HEAD: same driver, pace 1.0 / 1.0 | `rookie.weights.npz` (rookie-godot) | if practice shows track-limit strikes or contact |
+| C (fallback baseline) | template commit `2e364bb` (stock driver, no safety layer) | `rookie.weights.npz` (rookie-godot) | only if the PING driver fails preflight |
 
-Either checkpoint is independently deployable: the stock template `driver.py` (commit `2e364bb`)
-loads both, and the PING driver accepts exactly one of them.
+The weights repository must contain **only** `rookie.weights.npz`
+(SHA-256 `a30550b34e346cc39ab75f21d924b172100571290d3481775cbc263683791d5d`, 6.9 KB).
+The official track baseline (`track.weights.npz`, SHA-256 `68da098c…bfe5ff5e`) also loads in A/B/C
+but drives worse (see offline table).
 
 ## Reproduce
 
 ```sh
 source /Users/pia/Desktop/cognition/.venv/bin/activate      # Python 3.12 + gp-sim + numpy
 DATASET="/Users/pia/Desktop/cognition/grand-prix-driving-dataset-expanded (1)"
-python tools/train_rookie_godot.py "$DATASET" ../weights-rookie-godot      # ~40 s
-python tools/train_track.py "$DATASET" ../weights-track                   # ~5 s
+python tools/train_rookie_godot.py "$DATASET" ../weights-rookie-godot      # ~40 s, deterministic
+python tools/train_track.py "$DATASET" ../weights-track                   # ~5 s, seed 42
 python tools/eval_offline.py "$DATASET" ../weights-rookie-godot           # held-out Zandvoort
-tools/sim_laps.sh "$PWD/../weights-rookie-godot"                          # 4 public circuits
+SEED=0 tools/sim_laps.sh "$PWD/../weights-rookie-godot"                    # four public circuits
+tools/sim_laps.sh "$PWD/../weights-rookie-godot" tools.sweep_entry:Pace120 # pace variants
 python tools/bench_latency.py "$DATASET" ../weights-rookie-godot --steps 5000
+python tools/check_static.py ../weights-rookie-godot                      # local submission check
 python -m unittest test_ping_driver test_tyre_strategy
 ```
 
-## Offline accuracy on the held-out Zandvoort test split (600 frames per shard)
+## Models
 
-| Model | map_reference steer MAE / wrong-turn | recovery steer MAE | corner steer MAE | map_reference speed MAE |
+| Model | Training data (train split only: Spielberg, Spa, Silverstone) | Status |
+| --- | --- | --- |
+| **rookie-godot** | Godot `map_reference, recovery, corner, crash_recovery`; road-geometry features from `cv_planner`; quadratic ridge fit; mirror augmentation; 34,482 examples | **deployed** |
+| rookie-godot-race | as above + `race_godot, race_grid, race_traffic_tyrewear`; 62,754 examples | **rejected**: better offline in traffic but crashes in closed loop |
+| track baseline | TRAINING.md recipe: pooled RGB MLP, Godot `map_reference, recovery`, 1,536 samples | fallback only |
+| rookie (local-sim demos) | gp-sim teacher demos, Spielberg + Spa | superseded |
+
+## Offline accuracy on the held-out Zandvoort test split (steer MAE in rad, 600 frames per shard)
+
+| Shard | track baseline | rookie (local demos) | **rookie-godot** | rookie-godot-race |
 | --- | --- | --- | --- | --- |
-| track baseline | 0.111 rad / 12.3 % | 0.079 | 0.065 | 2.45 m/s |
-| rookie (local-sim demos) | 0.027 rad / 0.2 % | 0.054 | 0.055 | 0.81 m/s |
-| **rookie-godot** | **0.023 rad / 0.0 %** | **0.040** | **0.046** | **0.60 m/s** |
+| map_reference (wrong-turn rate) | 0.111 (12.3 %) | 0.027 (0.2 %) | **0.023 (0.0 %)** | 0.037 (0.7 %) |
+| recovery | 0.079 | 0.054 | **0.040** | 0.059 |
+| corner | 0.065 | 0.055 | **0.046** | 0.050 |
+| crash_recovery | — | — | 0.036 | 0.030 |
+| race_godot (traffic) | — | — | 0.085 | 0.037 |
+| race_grid (traffic) | — | — | 0.083 | 0.042 |
+| race_traffic_tyrewear | — | — | 0.125 | 0.082 |
+| map_reference speed MAE (m/s) | 2.45 | 0.81 | 0.60 | 0.58 |
+
+Traffic shards are labelled by the race teacher (racing line, overtakes), so part of that error is
+label mismatch rather than perception.
 
 ## Public-simulator laps (gp-sim, 160×120 CPU camera — not the official Godot view)
 
-All runs: seed 0, one lap, `track_limit_excursions` = 0 unless stated.
+Valid lap = completed, 0 track-limit excursions. Local tracks are ~2 m wide; race 1 uses 12–15 m.
 
-| Driver | Pace | Silverstone | Spielberg | Spa | Zandvoort |
-| --- | --- | --- | --- | --- | --- |
-| stock template + rookie-godot | — | 105.87 s | 76.46 s | 123.45 s | 79.63 s |
-| PING safety layer + rookie-godot | 0.90 | 129.58 s | 93.05 s | 151.79 s | 96.68 s |
-| PING safety layer + rookie-godot | 1.00 | 106.04 s | 76.75 s | 123.43 s | 79.63 s |
-| PING safety layer + rookie-godot | 1.10 | 88.12 s | 63.22 s | 102.73 s | 66.37 s |
-| PING safety layer + rookie-godot | 1.20 | 81.33 s | 58.22 s | 94.87 s | 61.55 s |
+| Driver + weights | Pace | Seeds | Silverstone | Spielberg | Spa | Zandvoort |
+| --- | --- | --- | --- | --- | --- | --- |
+| stock template + rookie-godot | — | 0 | 105.87 s | 76.46 s | 123.45 s | 79.63 s |
+| PING + rookie-godot | 0.9 | 0 | 129.58 s | 93.05 s | 151.79 s | 96.68 s |
+| PING + rookie-godot | 1.0 | 0 | 106.04 s | 76.75 s | 123.43 s | 79.63 s |
+| PING + rookie-godot | 1.1 | 0 | 88.12 s | 63.22 s | 102.73 s | 66.37 s |
+| PING + rookie-godot (race pace) | 1.2 | 0, 1, 2 | 81.04–81.33 s | 58.06–58.27 s | 94.73–94.87 s | 61.43–61.55 s |
+| **PING + rookie-godot (solo default)** | **1.3** | **0–4** | **78.27–78.56 s** | **55.74–56.00 s** | **90.83–91.23 s** | **59.56–59.82 s** |
+| PING + rookie-godot | 1.4 | 0 | 77.95 s | 55.75 s | 90.79 s | 59.45 s |
+| PING + rookie-godot | 1.5 | 0 | 78.20 s | 55.76 s | 90.77 s | 59.43 s |
+| PING + rookie-godot-race | 1.2 | 0 | collision | collision | collision | 61.68 s |
+| PING + rookie-godot-race | 1.3 | 0 | 77.65 s | collision | collision | 59.92 s |
 
-Lap time is very sensitive to pace because the Rookie model uses measured speed as an input
-(speed feeds back into its own target). Local tracks are ~2 m wide; race 1 uses 12–15 m widths.
+52 of 52 PING + rookie-godot laps were valid. Lap time is very sensitive to pace because the model
+uses measured speed as an input; beyond 1.3 the cornering cap (5 m/s² at full grip) dominates.
 
 ## Latency (5,000 ticks, real 320×240 Godot frames, four valid radar cars, situation + car_state)
 
 | Measurement | p50 | p95 | p99 | max |
 | --- | --- | --- | --- | --- |
-| policy `drive()` | 1.74 ms | 2.13 ms | 2.76 ms | 22.3 ms (single outlier) |
-| emulated worker round trip (JSON + base64 decode → drive → JSON) | 3.18 ms | 3.79 ms | 4.34 ms | 11.6 ms |
+| policy `drive()` | 1.65 ms | 2.03 ms | 2.44 ms | 18.9 ms (single outlier) |
+| emulated worker round trip (JSON + base64 decode → drive → JSON) | 3.13 ms | 3.52 ms | 3.67 ms | 4.06 ms |
 
-Import 0.2 s, `load()` + warm-up 0.01 s, first step 2.7 ms. The official worker module is
-organizer-only, so the round trip is an emulation of its decode/encode work, not the official number.
+Import 0.03–0.2 s, `load()` + warm-up 0.01 s, first step 2.7 ms; fresh interpreter with an empty
+environment starts and drives in 0.31 s. The official worker module is organizer-only, so the round
+trip emulates its decode/encode work; it is not the official number. A run sharing the CPU with 12
+simulator processes measured p99 60 ms, so keep the machine idle when measuring.
 
-## Safety layer (participants/ping_driver.py)
+## Driver (participants/ping_driver.py, exposed as `driver:Drive`)
 
+- Base model: Rookie quadratic policy on camera road geometry + measured speed.
+- Pace: ×1.3 on the model's target speed in solo phases (practice, preflight, official), ×1.2 when
+  `observation.phase == "race"`; −6 % per track-limit strike (floor 0.8).
 - Steering rate limit 0.15 rad/tick; output clipped to ±0.4 rad; non-finite outputs replaced.
 - Cornering cap from commanded curvature: v ≤ sqrt(5.0 m/s² × grip / κ), κ = tan|δ| / 0.33 m.
-- Grip scaling sqrt(grip_fraction) (fallback: compound/wear grip model), damage scaling
-  (1 − 0.6 × damage, cap 2.5 m/s at ≥ 70 % damage), −4 % pace per track-limit strike (floor 80 %).
-- Radar (ego frame: +longitudinal ahead, +lateral left): cars in our path corridor (bent by our
-  current curvature) impose a 0.8 m + 0.6 s headway gap, plus a closing-speed term; cars alongside
-  block steering toward them and slow us to let them clear. No overtaking logic: we follow.
-- Pit: mandatory stop requested from an early planned lap (≤ middle of the window; lap 2 for the
-  default 2–9 window), earlier if tyres near the wear cliff, always on a different compound.
+- Grip scaling sqrt(grip_fraction) (fallback: compound/wear model), damage scaling
+  (1 − 0.6 × damage, cap 2.5 m/s at ≥ 70 % damage).
+- Radar (ego frame: +longitudinal ahead, +lateral left, matching positive-left steering): cars in
+  our path corridor (bent by current curvature) impose a 0.8 m + 0.6 s headway gap plus a
+  closing-speed term; cars alongside block steering toward them and slow us so they can clear.
+  No overtaking logic: we follow. A car stopped in our path for 6 s is passed at ≤ 1 m/s.
+- Pit: mandatory stop requested from the first lap of the pit window (earlier if tyres are near the
+  wear cliff), held on one compound that differs from the current one until served.
 - Missing `situation`, `car_state`, `previous_frame` or radar fields fall back to safe defaults;
-  no road visible → crawl at 1 m/s with steering unwinding.
+  no road visible → crawl with steering unwinding; any exception in the safety layer falls back
+  to the clipped model action and still evaluates the pit stop.
 
 ## Tests and checks
 
 | Check | Result |
 | --- | --- |
-| `test_ping_driver` (17 tests: ABI, radar, pit, missing fields, invalid outputs, grip/damage) | pass |
+| `test_ping_driver` (22 tests: ABI, radar, alongside, stuck pass, pit, missing fields, invalid outputs, grip/damage/strikes, phase pace, error fallback) | pass |
 | `test_tyre_strategy` | pass (4) |
+| `tools/check_static.py` (Drive exposed, import closure = numpy + `simulation.grand_prix.policy`, no weights/data in source, size limits, one checkpoint, fresh-interpreter load) | pass |
 | `test_pretrained` | skipped: needs torch/torchvision and Linux NumPy OpenBLAS |
-| `test_distillation`, `test_grand_prix`, `test_static_submission` | cannot import: need organizer-only modules (`simulation.grand_prix.client`, `.worker`, `.wire`, `.submissions`, `gpu_challenge.CAMERA_BACKEND`) |
+| `participants/check_submission.py`, `test_static_submission` | unavailable: need organizer-only `simulation.grand_prix.submissions` |
+| `test_distillation`, `test_grand_prix` | unavailable: need organizer-only `simulation.grand_prix.client`, `.worker`, `.wire`, `gpu_challenge.CAMERA_BACKEND` |
 | gp-sim simulator tests | pass (3) |
 
 ## Known limitations
 
-- Public sim cannot test multi-car contact, pit stops, tyre wear or the Godot camera; radar and pit
-  logic are unit-tested only.
-- If a stationary car blocks our path, the following logic stops behind it (no escape manoeuvre).
+- The public sim cannot test multi-car contact, pit stops, tyre wear or the Godot camera; radar and
+  pit logic are unit-tested only. Validate in portal practice.
 - `closing_speed_mps` is assumed positive when the gap shrinks; the headway cap does not depend on it.
+- `pit_status` values are undocumented; the request is held until `mandatory_stop_served` and two
+  compounds are recorded.
+- GP1 telemetry was not available for this pass.
 
 ## Next actions
 
-- Download GP1 practice telemetry (.jsonl.gz) from the portal and check the failure points.
-- Run portal practice on Silverstone as soon as submissions open (23:30) and compare.
+1. As soon as submissions open (23:30), submit option A and run portal practice on Silverstone.
+2. Download the practice telemetry (.jsonl.gz); check strikes, contact, pit events and latency.
+3. If strikes or contact appear, switch the source pin to option B before midnight.

@@ -141,6 +141,24 @@ class Driver:
         raise RuntimeError("Driver.load(weights_dir) must be called before drive()")
 
     def drive(self, observation: Observation) -> Action:
+        try:
+            return self._drive(observation)
+        except Exception:                                    # the safety layer must never cost the run
+            try:
+                base = self._model(observation)
+            except Exception:
+                base = None
+            steer, speed = (0.8 * self._steer, self.config.no_road_speed_mps) if base is None else base
+            steer = float(np.clip(_finite(steer, 0.0), -MAX_STEER_RAD, MAX_STEER_RAD))
+            self._steer = steer
+            try:
+                wear, compound, _, _ = self._car(observation)
+                pit, pit_compound = self._pit(observation, wear, compound)
+            except Exception:
+                pit, pit_compound = False, None
+            return Action(steer, float(np.clip(_finite(speed, 0.0), 0.0, 4.0)), pit, pit_compound)
+
+    def _drive(self, observation: Observation) -> Action:
         cfg = self.config
         speed_now = max(0.0, _finite(observation.speed_mps, 0.0))
         base = self._model(observation)

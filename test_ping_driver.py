@@ -188,6 +188,19 @@ class SpeedTest(unittest.TestCase):
         self.assertAlmostEqual(race, 4.4)
         self.assertAlmostEqual(solo, 5.2)
 
+    def test_unexpected_errors_fall_back_to_the_model_and_keep_pitting(self):
+        class Broken:
+            @property
+            def valid(self):
+                raise ZeroDivisionError
+
+        policy = StubDriver((0.1, 3.0))
+        policy.choose_starting_tyre(RACE_INFO)
+        action = policy.drive(observe([Broken()], situation=situation(3)))
+        self.assertAlmostEqual(action.steering_rad, 0.1)
+        self.assertEqual(action.target_speed_mps, 3.0)
+        self.assertTrue(action.pit_request)
+
     def test_steering_changes_are_rate_limited(self):
         policy = StubDriver((0.4, 3.0))
         self.assertAlmostEqual(policy.drive(observe()).steering_rad, SafetyConfig().steer_rate_rad)
