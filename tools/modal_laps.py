@@ -33,28 +33,32 @@ def lap(job: dict) -> dict:
     import sys
 
     track = job["track"]
-    synth = "/root/holdout-tracks" if track.startswith("Holdout") or track == "ZandvoortRev" else "/root/synth-tracks"
+    synth = "/root/holdout-tracks" if track.startswith("Holdout") else "/root/synth-tracks"
     cmd = [sys.executable, "-I", "/root/src/tools/lap_runner.py", "--policy-dir", "/root/src",
            "--weights", f"/root/{Path(job['weights']).name}", "--track", track, "--seed", str(job["seed"]),
-           f"--start={job['start']}", "--synth-dir", synth, "--config-json", json.dumps(job.get("config", {}))]
+           f"--start={job['start']}", "--perturb", job.get("perturb", "none"), "--synth-dir", synth,
+           "--config-json", json.dumps(job.get("config", {}))]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1700)
     try:
         row = json.loads(proc.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         row = {"valid": False, "reason": f"runner error: {proc.stderr.strip()[-300:]}"}
-    return {"variant": job["variant"], "track": track, "seed": job["seed"], "start": job["start"], **row}
+    return {"variant": job["variant"], "track": track, "seed": job["seed"], "start": job["start"],
+            "perturb": job.get("perturb", "none"), **row}
 
 
 @app.local_entrypoint()
-def main(variants: str, out: str, tracks: str = "dev", seeds: str = "0", starts: str = "0:0"):
+def main(variants: str, out: str, tracks: str = "dev", seeds: str = "0", starts: str = "0:0", perturbs: str = "none"):
     import sys
     sys.path.insert(0, str(ROOT / "tools"))
     from gp3_sweep import DEV, HOLDOUT, summarise
 
     spec = json.loads(Path(variants).read_text())
     names = DEV if tracks == "dev" else HOLDOUT if tracks == "holdout" else tracks.split(",")
-    jobs = [{"variant": n, "config": v.get("config", {}), "weights": v["weights"], "track": t, "seed": int(s), "start": st}
-            for t in names for s in seeds.split(",") for st in starts.split(",") for n, v in spec.items()]
+    jobs = [{"variant": n, "config": v.get("config", {}), "weights": v["weights"], "track": t, "seed": int(s), "start": st,
+             "perturb": pb}
+            for t in names for s in seeds.split(",") for st in starts.split(";") for pb in perturbs.split(",")
+            for n, v in spec.items()]
     rows = list(lap.map(jobs, order_outputs=True))
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_text(json.dumps({"variants": spec, "rows": rows}, indent=1))

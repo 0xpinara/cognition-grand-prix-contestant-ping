@@ -346,3 +346,15 @@ class A4GuaranteesTest(unittest.TestCase):
         n = StubDriver((0.0, 4.0)).config.stuck_ticks
         for status in ("pit_lane", "in_box", "servicing", "pit_entry", "pit_exit"):
             self.assertEqual(self._steer_after(8 * n, status), 0.0, status)
+
+
+class GP3AdaptiveLimitsTest(unittest.TestCase):
+    def test_grip_scales_top_speed_and_race_uses_race_limits(self):
+        from participants.ping_driver import SafetyConfig
+        cfg = SafetyConfig(pace=2.0, max_speed_mps=8.0, race_max_speed_mps=7.0, grip_vmax=True)
+        solo = StubDriver((0.0, 5.4)); solo.config = cfg
+        fresh = solo.drive(obs([], speed=7.0, tick=10, phase="practice") if "phase" in obs.__code__.co_varnames else obs([], speed=7.0, tick=10))
+        self.assertLessEqual(fresh.target_speed_mps, 8.0 + 1e-9)
+        worn = StubDriver((0.0, 5.4)); worn.config = cfg
+        low = worn.drive(obs([], speed=7.0, tick=10, situation=sit(lap=1, window=False, grip=0.64)))
+        self.assertLessEqual(low.target_speed_mps, 7.0 * 0.8 + 1e-9)     # race phase 7.0 * sqrt(0.64)

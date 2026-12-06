@@ -76,6 +76,7 @@ class SafetyConfig:
     predictive_lat_mps2: float = 6.0
     predictive_brake_mps2: float = 4.0
     steer_source: str = "rookie"         # "rookie" | "cnn" (CNN steering + Rookie speed) | "cnn_full"
+    grip_vmax: bool = False              # scale the top speed by sqrt(grip) (worn tyres, low grip)
 
 
 def _finite(value, default: float) -> float:
@@ -362,6 +363,8 @@ class Driver:
         race = getattr(observation, "phase", "") == "race"
         vmax = cfg.race_max_speed_mps if race else cfg.max_speed_mps
         g = min(1.0, grip)
+        if cfg.grip_vmax:
+            vmax *= math.sqrt(g)
         paced = speed_target * pace
         geometry = self._geometry
         if cfg.boost and geometry is not None and geometry[0][-1] >= 9.9:

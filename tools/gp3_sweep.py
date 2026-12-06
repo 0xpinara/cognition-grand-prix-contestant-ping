@@ -42,6 +42,8 @@ def run(job):
 
 def summarise(variants, rows):
     ref = next(iter(variants))
+    for r in rows:
+        r["start"] = f"{r['start']}|{r.get('perturb', 'none')}"
     keyed = {(r["variant"], r["track"], r["seed"], r["start"]): r for r in rows}
     print(f"{len(rows)} laps  (reference: {ref})")
     print(f"{'variant':<16}{'valid':>8}{'exc':>5}{'mean lap':>10}{'Δ paired':>18}{'jitter':>8}{'flips/s':>8}{'p99 ms':>8}{'max ms':>8}")
