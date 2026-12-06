@@ -221,7 +221,8 @@ class RobustnessAndFallbackTest(unittest.TestCase):
         self.assertEqual(policy._held, 0)
 
     def test_lookahead_cornering_cap_brakes_on_first_turn_in_tick(self):
-        policy = StubDriver((0.4, 6.0))
+        from participants.ping_driver import SafetyConfig
+        policy = StubDriver((0.4, 6.0), config=SafetyConfig(lateral_accel_mps2=7.0, understeer_k=0.0))
         # First tick: rate-limited steer is only 0.15, but target steer is 0.4 -> cap must already apply!
         action = policy.drive(obs([], speed=5.0, tick=10))
         self.assertLess(action.target_speed_mps, 2.5)

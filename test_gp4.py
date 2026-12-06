@@ -17,6 +17,17 @@ from simulation.grand_prix.policy import CarState, Observation, OpponentReading,
 FRAME = np.full((240, 320, 3), 96, dtype=np.uint8)
 FRAME[:100] = (90, 140, 200)
 
+# The GP3 primary's limits with every GP4 flag off: tests build on this explicitly, so they hold on the
+# candidate branches too (those change SafetyConfig defaults).
+GP3 = dict(pace=1.5, race_pace=1.3, lateral_accel_mps2=7.0, race_lateral_accel_mps2=6.0, max_speed_mps=8.0,
+           race_max_speed_mps=7.2, understeer_k=0.0, vis_end_speed_mps=0.0, vis_brake_mps2=6.0, vis_range_m=6.0,
+           vis_straight_steer_rad=0.0, racing_line=False, hazard_gating=False, miss_recovery=False,
+           radar_dt_gate=False)
+
+
+def base_cfg(**overrides) -> SafetyConfig:
+    return SafetyConfig(**{**GP3, **overrides})
+
 
 def road_frame(top_row: int = 110) -> np.ndarray:
     """Grey road between grass that starts at `top_row`: a lower top row = a shorter traced road."""
@@ -71,16 +82,16 @@ class UndersteerCapTest(unittest.TestCase):
 
     def test_cap_matches_single_track_steady_state(self):
         k, v, steer = 0.0028, 6.0, 0.12
-        cfg = SafetyConfig(understeer_k=k, max_speed_mps=20.0, pace=10.0)
+        cfg = base_cfg(understeer_k=k, max_speed_mps=20.0, pace=10.0)
         expected = math.sqrt(cfg.lateral_accel_mps2 * 1.0 / (math.tan(steer) / (WHEELBASE_M + k * v * v)))
         grip = Driver._grip(obs(), 0.0, "medium")
         self.assertAlmostEqual(self._speed(cfg, v), min(expected * math.sqrt(min(1.0, grip)), 20.0), delta=0.6)
-        kinematic = self._speed(SafetyConfig(max_speed_mps=20.0, pace=10.0), v)
+        kinematic = self._speed(base_cfg(max_speed_mps=20.0, pace=10.0), v)
         self.assertGreater(self._speed(cfg, v), kinematic * 1.1)
 
     def test_correction_blends_out_near_cars_in_races(self):
-        fast = SafetyConfig(understeer_k=0.0028, race_max_speed_mps=20.0, race_pace=10.0)
-        plain = SafetyConfig(race_max_speed_mps=20.0, race_pace=10.0)
+        fast = base_cfg(understeer_k=0.0028, race_max_speed_mps=20.0, race_pace=10.0)
+        plain = base_cfg(race_max_speed_mps=20.0, race_pace=10.0)
         car = (opp(4.0, 0.0),) + (OpponentReading(),) * 3
 
         def race_speed(cfg, opponents):
@@ -94,7 +105,7 @@ class UndersteerCapTest(unittest.TestCase):
 
 class SightDistanceCapTest(unittest.TestCase):
     def test_short_trace_on_a_straight_caps_speed(self):
-        cfg = SafetyConfig(vis_end_speed_mps=4.5, vis_brake_mps2=6.0, vis_range_m=6.0)
+        cfg = base_cfg(vis_end_speed_mps=4.5, vis_brake_mps2=6.0, vis_range_m=6.0)
         driver = Stub((0.0, 5.4), cfg)
         driver.geometry = (np.arange(1.0, 3.01, 0.25), np.zeros(9))            # road traced to 3 m only
         speed = driver.drive(obs(speed=8.0)).target_speed_mps
@@ -103,13 +114,13 @@ class SightDistanceCapTest(unittest.TestCase):
                                                 + 2 * 6.0 * driver._grip(obs(), 0.0, "medium") * room), places=6)
 
     def test_long_trace_is_not_capped(self):
-        cfg = SafetyConfig(vis_end_speed_mps=4.5)
+        cfg = base_cfg(vis_end_speed_mps=4.5)
         driver = Stub((0.0, 5.4), cfg)
         driver.geometry = (np.arange(1.0, 9.51, 0.25), np.zeros(35))
         self.assertGreater(driver.drive(obs(speed=8.0)).target_speed_mps, 7.5)
 
     def test_straight_only_option_skips_cornering(self):
-        cfg = SafetyConfig(vis_end_speed_mps=4.5, vis_straight_steer_rad=0.06, lateral_accel_mps2=50.0)
+        cfg = base_cfg(vis_end_speed_mps=4.5, vis_straight_steer_rad=0.06, lateral_accel_mps2=50.0)
         driver = Stub((0.2, 5.4), cfg)
         driver._steer = 0.2
         driver.geometry = (np.arange(1.0, 2.01, 0.25), np.zeros(5))
@@ -121,7 +132,7 @@ class SightDistanceCapTest(unittest.TestCase):
             weights = np.zeros((_COEFFICIENTS, 2))
             weights[0, 1] = 5.0
             Policy(np.zeros(_FEATURES), np.ones(_FEATURES), weights).save(Path(directory) / "rookie.weights.npz")
-            far, near = Driver(SafetyConfig(vis_end_speed_mps=4.5)), Driver(SafetyConfig(vis_end_speed_mps=4.5))
+            far, near = Driver(base_cfg(vis_end_speed_mps=4.5)), Driver(base_cfg(vis_end_speed_mps=4.5))
             far.load(Path(directory))
             near.load(Path(directory))
             long_road = far.drive(Observation(road_frame(101), 8.0, 1, "practice")).target_speed_mps
@@ -135,7 +146,7 @@ class DevinGuardsTest(unittest.TestCase):
     ON = dict(hazard_gating=True, miss_recovery=True, radar_dt_gate=True)
 
     def test_missed_action_recovery_engages_traffic_cap_and_faster_steer_unwind(self):
-        policy = Stub((0.35, 5.0), SafetyConfig(**self.ON))
+        policy = Stub((0.35, 5.0), base_cfg(**self.ON))
         policy.drive(obs(speed=5.0, tick=10, phase="race"))
         policy.output = (-0.35, 5.0)
         act = policy.drive(obs(speed=5.0, tick=13, phase="race"))
@@ -143,7 +154,7 @@ class DevinGuardsTest(unittest.TestCase):
         self.assertLess(act.steering_rad, 0.0)
 
     def test_off_by_default(self):
-        policy = Stub((0.35, 5.0))
+        policy = Stub((0.35, 5.0), base_cfg())
         policy.drive(obs(speed=5.0, tick=10, phase="race"))
         policy.output = (-0.35, 5.0)
         act = policy.drive(obs(speed=5.0, tick=13, phase="race"))
@@ -155,18 +166,18 @@ class DevinGuardsTest(unittest.TestCase):
             return RaceSituation(position=3, lap=2, total_laps=10, gap_ahead_m=None, gap_behind_m=None,
                                  grip_fraction=grip, pit_window_open=False, pit_status="none",
                                  pit_requested=False, mandatory_stop_served=False, tyre_compound="medium")
-        fresh = Stub((0.0, 5.0), SafetyConfig(**self.ON))
+        fresh = Stub((0.0, 5.0), base_cfg(**self.ON))
         fresh.drive(obs(speed=5.0, phase="race", situation=sit(0.865)))
         self.assertEqual(fresh._traffic, 0.0)
-        worn = Stub((0.0, 5.0), SafetyConfig(**self.ON))
+        worn = Stub((0.0, 5.0), base_cfg(**self.ON))
         worn.drive(obs(speed=5.0, phase="race", situation=sit(0.65)))
         self.assertEqual(worn._traffic, 1.0)
-        strikes = Stub((0.0, 5.0), SafetyConfig(**self.ON))
+        strikes = Stub((0.0, 5.0), base_cfg(**self.ON))
         strikes.drive(obs(speed=5.0, phase="race", car_state=CarState(track_limit_strikes=2)))
         self.assertEqual(strikes._traffic, 1.0)
 
     def test_match_track_gate_scales_with_missed_ticks(self):
-        policy = Stub((0.0, 4.0), SafetyConfig(**self.ON))
+        policy = Stub((0.0, 4.0), base_cfg(**self.ON))
         v_lon, _ = policy._match_track(3.9, 0.0, [(5.0, 0.0, -5.0, 0.0)], set(), dt=0.15)
         self.assertLess(v_lon, -4.0)
 
