@@ -242,3 +242,46 @@ used for any of these decisions.
   `--schema`, `--json`, `--strict`); 7 tests in `test_telemetry_report.py`.
 - `DECISION.md`: time-boxed procedure for choosing A2 / A / B from practice results. Never fall back to the
   stock template driver: it never sends `pit_request`, and a car that never pits scores zero.
+
+## Official Godot dataset: difficult scenarios (train split only; `tools/dataset_scenarios.py`)
+
+Deployed rookie-godot model vs the reference labels; ≤ 800 frames per group, seed 0.
+
+| Group | Road found | Road ends < 5 m | Visible road | Steer MAE | Wrong-turn | Speed bias |
+| --- | --- | --- | --- | --- | --- | --- |
+| clean straights (baseline) | 0.98 | 0.09 | 10.0 m | 0.006 | 0.0 % | −0.26 |
+| tight corners | 1.00 | 0.48 | 5.5 m | 0.019 | 0.1 % | +0.01 |
+| race starts (first 3 s) | 1.00 | 0.66 | 4.5 m | 0.139 | 6.1 % | −0.56 |
+| traffic (car ahead) | 1.00 | 0.60 | 4.5 m | 0.083 | 1.0 % | −0.39 |
+| tyre wear ≥ 0.6 | 1.00 | 0.77 | 4.5 m | 0.126 | 3.8 % | −0.50 |
+| recovery | 0.93 | 0.40 | 5.5 m | 0.022 | 0.1 % | −0.13 |
+| crash recovery | 1.00 | 0.11 | 5.5 m | 0.013 | 0.3 % | +0.77 |
+| pit-request frames | 1.00 | 0.57 | 4.5 m | 0.100 | 1.6 % | −0.47 |
+
+Race/traffic labels come from the race teacher (racing line), so part of that error is label mismatch;
+wrong-turn rates are the more reliable signal. Risks: race starts are the weakest perception case
+(radar gap keeping must carry safety there); traffic halves the visible road; the model is ~0.8 m/s
+faster than the teacher's 3.2 m/s crash-recovery cap; the crawl fallback triggers in 7 % of recovery
+frames. The model is slower than the teacher in traffic and on worn tyres (the safe direction).
+
+## Final GP2 validation — A3b (primary) and A3bC (conservative), Dec 5–6 2026
+
+A3b = Devin audit fixes (184278f) on A2 + A2 pit/stuck-pass guarantees + sign-agnostic `track_gap_m`
+filter + unknown `pit_status` never assumed safe (18 s wait; pit-lane states never pass). A3bC = A3b at
+pace 1.0. Weights for both: `piax0x/ping-gp2-weights@2cc86791dd823feccd665ccbbd32368c1d5b5215`.
+
+| Requirement | Evidence | A3b | A3bC |
+| --- | --- | --- | --- |
+| Unit tests | `test_ping_driver`, `test_devin_audit`, `test_tyre_strategy`, `test_telemetry_report` | 56/56 | 56/56 (pace-independent) |
+| Linux x86 latency (Modal 2 vCPU, 5,000 ticks, real 320×240 frames, 4 radar cars) | `modal run tools/modal_latency.py` | policy p99 1.60 ms, max 3.10 ms; round trip p99 4.01, max 6.31 ms | p99 1.89 ms, max 16.07 ms; round trip max 6.98 ms |
+| Radar sign conventions (closing ±, track_gap +/−/abs/0) | `tools/radar_sign_check.py` | 0 collisions in all 30 runs (min gap 0.32–1.91 m) | (same logic) |
+| Pit compliance | `tools/pit_compliance_check.py` | one stop on a new compound in mandatory, lagging-flag and race_info-optional sequences; one cliff-emergency second stop when the new set is past the cliff; never outside the window | same |
+| Anonymous source + weights | `tools/verify_pinned.sh` | VERIFIED (Silverstone 78.56 s, 0 excursions) | VERIFY_A3BC |
+| Multi-car stress (Devin's 12 scenarios) | `tools/devin_multicar.py` | MULTICAR_A3B | MULTICAR_A3BC |
+| Four-circuit + quick robustness gate | `tools/compare_candidates.py --tier quick` | QUICK_A3B | QUICK_A3BC |
+| Novel circuits, off-centre starts, camera perturbations | `tools/compare_candidates.py --tier robust` (A3; A3b drives identically in solo laps) | ROBUST_A3 | — |
+
+Comparison with Devin's candidate on the same checks: DEVIN collides in 4 of 5 braking scenarios if
+`track_gap_m` uses the opposite sign, makes repeated stops when served flags lag (stops on laps 2, 4, 6,
+8), and never pits early when race_info marks the stop optional. A2 lacks the audit fixes (malformed
+radar slot → collision; slower tracer).
