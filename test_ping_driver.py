@@ -93,6 +93,27 @@ class RadarTest(unittest.TestCase):
         self.assertGreaterEqual(right.steering_rad, -1e-9)
         self.assertLess(left.target_speed_mps, 4.0)
 
+    def test_stationary_car_ahead_triggers_a_slow_pass_after_waiting(self):
+        policy = StubDriver((0.0, 4.0))
+        blocked = observe([car(1.6, 0.0)], speed=0.0)
+        for _ in range(policy.config.stuck_ticks):
+            action = policy.drive(blocked)
+            self.assertEqual(action.steering_rad, 0.0)
+            self.assertLess(action.target_speed_mps, 0.5)
+        action = policy.drive(blocked)
+        self.assertLess(action.steering_rad, -0.2)              # car dead ahead: go round on the right
+        self.assertAlmostEqual(action.target_speed_mps, policy.config.pass_creep_mps)
+        right_blocker = StubDriver((0.0, 4.0))
+        for _ in range(right_blocker.config.stuck_ticks + 1):
+            action = right_blocker.drive(observe([car(1.6, -0.2)], speed=0.0))
+        self.assertGreater(action.steering_rad, 0.2)            # car offset right: go round on the left
+
+    def test_moving_traffic_never_triggers_a_pass(self):
+        policy = StubDriver((0.0, 4.0))
+        for _ in range(policy.config.stuck_ticks * 2):
+            action = policy.drive(observe([car(1.6, 0.0)], speed=1.0))
+        self.assertEqual(action.steering_rad, 0.0)
+
     def test_steering_away_from_car_alongside_is_allowed(self):
         action = StubDriver((-0.3, 4.0)).drive(observe([car(0.0, 0.45)]))
         self.assertLess(action.steering_rad, 0)
