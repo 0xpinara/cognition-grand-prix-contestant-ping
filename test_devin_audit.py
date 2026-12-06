@@ -245,3 +245,33 @@ class RobustnessAndFallbackTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnknownPitStatusTest(unittest.TestCase):
+    """A3b: unknown pit_status strings are not assumed safe for the stopped-car pass."""
+
+    def _steer_after(self, ticks, status, requested=False):
+        policy = StubDriver((0.0, 4.0))
+        policy.choose_starting_tyre(RACE_INFO)
+        lap = 2 if requested else 1
+        for i in range(ticks):
+            action = policy.drive(obs([opp(1.5, 0.0)], speed=0.0, tick=10 + i,
+                                      situation=sit(lap=lap, window=requested, served=False, pit_status=status)))
+        return action.steering_rad, policy.config.stuck_ticks
+
+    def test_known_on_track_status_passes_after_stuck_ticks(self):
+        steer, n = self._steer_after(StubDriver((0.0, 4.0)).config.stuck_ticks + 1, "racing")
+        self.assertLess(steer, -0.2)
+
+    def test_unknown_status_waits_six_times_longer_but_never_deadlocks(self):
+        n = StubDriver((0.0, 4.0)).config.stuck_ticks
+        steer_short, _ = self._steer_after(3 * n + 1, "mystery_state")
+        steer_long, _ = self._steer_after(6 * n + 1, "mystery_state")
+        self.assertEqual(steer_short, 0.0)
+        self.assertLess(steer_long, -0.2)
+
+    def test_pit_lane_status_never_passes(self):
+        n = StubDriver((0.0, 4.0)).config.stuck_ticks
+        for status in ("pit_lane", "in_box", "servicing", "pit_entry", "pit_exit"):
+            steer, _ = self._steer_after(8 * n, status)
+            self.assertEqual(steer, 0.0, status)

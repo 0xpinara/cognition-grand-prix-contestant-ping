@@ -207,10 +207,14 @@ class Driver:
 
         situation = getattr(observation, "situation", None)
         pit_status = str(getattr(situation, "pit_status", "none") or "none").lower()
-        # Only a positively identified pit-lane/box state suppresses the stuck pass; unknown strings
-        # do not (while a stop is merely requested, the pass waits 3x longer instead).
-        in_pit = any(word in pit_status for word in (
-            "lane", "box", "servic", "pitting", "in_pit", "entering", "exiting"))
+        # pit_status values are undocumented. Known on-track states allow the stopped-car pass
+        # (3x wait while a stop is requested); a positively identified pit-lane/box state never
+        # passes; any unknown state is NOT assumed safe and waits 6x stuck_ticks (18 s) instead,
+        # so a mislabelled status cannot cause a permanent deadlock either.
+        on_track = pit_status in ("none", "", "track", "on_track", "racing", "requested", "queued", "pending")
+        in_pit = (not on_track) and any(word in pit_status for word in (
+            "lane", "box", "servic", "pitting", "in_pit", "entry", "entering", "exit"))
+        pass_wait = cfg.stuck_ticks * (6 if not on_track else 3 if self._pit_compound is not None else 1)
 
         if self._pass_side:                                  # slow pass around a car that stopped
             self._pass_ticks += 1
@@ -233,7 +237,7 @@ class Driver:
             # While a pit request is active we may be queued in the pit lane: wait 3x longer
             # (18 s) before passing, but never disable the pass, or a stopped car could hold
             # us forever before we reach the pits.
-            if self._held >= cfg.stuck_ticks * (3 if self._pit_compound is not None else 1):
+            if self._held >= pass_wait:
                 lat = blocker[1]
                 self._pass_side = -1 if lat > 0.05 else 1 if lat < -0.05 else (1 if steer > 0 else -1)
                 self._pass_ticks = 0
