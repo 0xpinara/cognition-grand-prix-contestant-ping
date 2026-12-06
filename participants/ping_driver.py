@@ -115,11 +115,14 @@ class SafetyConfig:
     # Devin's GP4 racecraft guards (devin/gp4-racecraft 145e0f2), ported behind flags (off = GP3 primary):
     # hazard_gating: the conservative traffic envelope also engages on low grip (< 0.72), worn tyres
     # (> 0.65), damage (>= 0.20), two or more track-limit strikes (three race breaches = penalty), no
-    # visible road, pit entry/exit, and after missed actions; "not_required" counts as on-track.
-    # miss_recovery: a tick gap of >= 2 (stale command held) widens steering recovery for 2 ticks and the
-    # opponent-track matching gate scales with the gap.
+    # visible road and pit entry/exit; "not_required" counts as on-track.
+    # miss_recovery: a tick gap of >= 2 (stale command held) widens steering recovery for 2 ticks and,
+    # with hazard_gating, engages the envelope for ~6 ticks plus its decay. GP4 tests: no robustness gain
+    # under injected misses and +8.5 % lap time, so candidates leave it off.
+    # radar_dt_gate: the opponent-track matching gate scales with the tick gap (a car moves further).
     hazard_gating: bool = False
     miss_recovery: bool = False
+    radar_dt_gate: bool = False
 
 
 def _finite(value, default: float) -> float:
@@ -726,7 +729,7 @@ class Driver:
 
     def _match_track(self, lon: float, lat: float, prev_tracks: list[tuple[float, float, float, float]],
                      used: set[int], dt: float) -> tuple[float, float]:
-        max_d = 0.85 * max(1.0, dt / 0.05) if self.config.miss_recovery else 0.85
+        max_d = 0.85 * max(1.0, dt / 0.05) if self.config.radar_dt_gate else 0.85
         best_i, best_d2 = -1, max_d * max_d
         for i, (plon, plat, _, _) in enumerate(prev_tracks):
             if i in used:

@@ -60,6 +60,7 @@ class DefaultsAreGP3Test(unittest.TestCase):
         self.assertFalse(cfg.racing_line)
         self.assertFalse(cfg.hazard_gating)
         self.assertFalse(cfg.miss_recovery)
+        self.assertFalse(cfg.radar_dt_gate)
 
 
 class UndersteerCapTest(unittest.TestCase):
@@ -131,7 +132,7 @@ class SightDistanceCapTest(unittest.TestCase):
 
 class DevinGuardsTest(unittest.TestCase):
     """Devin's 145e0f2 tests, with the flags that enable his behaviour."""
-    ON = dict(hazard_gating=True, miss_recovery=True)
+    ON = dict(hazard_gating=True, miss_recovery=True, radar_dt_gate=True)
 
     def test_missed_action_recovery_engages_traffic_cap_and_faster_steer_unwind(self):
         policy = Stub((0.35, 5.0), SafetyConfig(**self.ON))
