@@ -1,11 +1,6 @@
-"""Official entry point: team PING driver (learned road-geometry model + racing-safety layer).
+"""DIAGNOSTIC ONLY: reports the official sandbox environment through the load() error. Not a race driver."""
 
-The runner imports ``Drive``, instantiates it with no arguments, calls ``load(weights_dir)`` once
-and then ``drive(observation)`` every control tick. Stage exactly one of ``rookie.weights.npz``
-(preferred) or ``track.weights.npz`` in the weights repository.
-"""
-
-from participants.ping_driver import Driver
+from participants.diag_driver import Driver
 
 Drive = Driver
 drive = Drive()
