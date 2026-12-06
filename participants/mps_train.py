@@ -95,6 +95,13 @@ DEFAULT_SEGMENTS = (
 )
 
 
+STEER_ONLY_SEGMENTS = ("vision_lap", "demo_vision_lap")  # other teachers' speed profiles conflict
+
+
+def segment_of(name):
+    return name.split("_", 1)[1].removesuffix(".npz")
+
+
 def select_rows(manifest, split, segments):
     names = set(manifest["split"][split]["shards"])
     for row in manifest["shards"]:
@@ -166,8 +173,9 @@ def evaluate(model, frames, speeds, targets, device, batch_size):
     loss = torch.zeros((), device=device)
     abs_err = torch.zeros(2, device=device)
     for start in range(0, len(frames), batch_size):
-        image = frames[start:start + batch_size]
-        speed, target = speeds[start:start + batch_size], targets[start:start + batch_size]
+        # Copy each slice: on MPS (torch 2.6) an offset uint8 view gives wrong results through the model.
+        image = frames[start:start + batch_size].clone()
+        speed, target = speeds[start:start + batch_size].clone(), targets[start:start + batch_size].clone()
         prediction = model(image, speed)
         loss += nn.functional.smooth_l1_loss(prediction, target, beta=0.1, reduction="sum") / 2
         abs_err += (prediction - target).abs().sum(dim=0)
@@ -215,6 +223,10 @@ def main(argv=None, on_epoch=None):
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--init", type=Path, help="PyTorch state dict to start from (e.g. a stage-1 epoch)")
+    parser.add_argument("--val-track", choices=("Spielberg", "Spa", "Silverstone"),
+                        help="hold out this whole training track for validation instead of row blocks")
+    parser.add_argument("--augment", action="store_true", help="random brightness, contrast and colour gain")
+    parser.add_argument("--skip-test", action="store_true", help="do not score the manifest test split at the end")
     args = parser.parse_args(argv)
     if (args.dataset is None) == (args.cache is None):
         parser.error("pass exactly one of --dataset or --cache")
@@ -227,7 +239,7 @@ def main(argv=None, on_epoch=None):
     rng = np.random.default_rng(args.seed)
     segments = set(args.segment or DEFAULT_SEGMENTS)
     if args.cache:
-        shards = load_cache(args.cache / "train.npz")
+        shards = [shard for shard in load_cache(args.cache / "train.npz") if segment_of(shard[0]) in segments]
     else:
         manifest = json.loads((args.dataset / "manifest.json").read_text(encoding="utf-8"))
         rows = list(select_rows(manifest, "train", segments))
@@ -244,18 +256,26 @@ def main(argv=None, on_epoch=None):
     shard_names = [shard[0] for shard in shards]
     train_parts, val_parts = [], []
     for name, small, mps, targets in shards:
-        keep, held = block_split(len(small), args.val_block, args.val_fraction, rng)
-        train_parts.append((small[keep], mps[keep], targets[keep]))
+        steer_only = segment_of(name) in STEER_ONLY_SEGMENTS
+        weight = np.full(len(small), 0.0 if steer_only else 1.0, dtype=np.float32)
+        if args.val_track:
+            held = np.full(len(small), name.startswith(args.val_track + "_") and not steer_only)
+            keep = ~held if not name.startswith(args.val_track + "_") else np.zeros(len(small), bool)
+        elif steer_only:
+            keep, held = np.ones(len(small), bool), np.zeros(len(small), bool)
+        else:
+            keep, held = block_split(len(small), args.val_block, args.val_fraction, rng)
+        train_parts.append((small[keep], mps[keep], targets[keep], weight[keep]))
         val_parts.append((small[held], mps[held], targets[held]))
     del shards
 
     def stack(parts, to_device):
         return tuple(torch.from_numpy(np.concatenate(v)).to(to_device) for v in zip(*parts))
 
-    frames, speeds, targets = stack(train_parts, device)
+    frames, speeds, targets, speed_weight = stack(train_parts, device)
     val = stack(val_parts, device)
-    sample_frames = np.concatenate([p[0][:2] for p in val_parts])
-    sample_speeds = np.concatenate([p[1][:2] for p in val_parts])
+    sample_frames = np.concatenate([p[0][:2] for p in val_parts if len(p[0])])
+    sample_speeds = np.concatenate([p[1][:2] for p in val_parts if len(p[0])])
     del train_parts, val_parts
     print(json.dumps({
         "device": str(device), "train_samples": len(frames), "val_samples": len(val[0]),
@@ -289,7 +309,14 @@ def main(argv=None, on_epoch=None):
                 flip = torch.rand(len(image), device=device) < 0.5
                 image = torch.where(flip[:, None, None, None], image.flip(2), image)
                 target[:, 0] *= torch.where(flip, -1.0, 1.0)
-                loss = nn.functional.smooth_l1_loss(model(image, speed), target, beta=0.1)
+                if args.augment:
+                    n = len(image)
+                    gain = (torch.empty(n, 1, 1, 1, device=device).uniform_(0.75, 1.25)
+                            * torch.empty(n, 1, 1, 3, device=device).uniform_(0.92, 1.08))
+                    bias = torch.empty(n, 1, 1, 1, device=device).uniform_(-20.0, 20.0)
+                    image = (image.float() * gain + bias).clamp_(0, 255)
+                errors = nn.functional.smooth_l1_loss(model(image, speed), target, beta=0.1, reduction="none")
+                loss = (errors[:, 0] + errors[:, 1] * speed_weight[indices]).mean() / 2
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 optimizer.step()
@@ -321,11 +348,13 @@ def main(argv=None, on_epoch=None):
                 on_epoch()
 
     # One-time held-out score on the manifest's test split (never used for selection).
-    del frames, speeds, targets, val
+    del frames, speeds, targets, speed_weight, val
+    if args.skip_test:
+        return
     if args.cache:
-        test = load_cache(args.cache / "test.npz")
+        test = [t for t in load_cache(args.cache / "test.npz") if segment_of(t[0]) in DEFAULT_SEGMENTS]
     else:
-        test = load_split(args.dataset, list(select_rows(manifest, "test", segments)), args.workers)
+        test = load_split(args.dataset, list(select_rows(manifest, "test", set(DEFAULT_SEGMENTS))), args.workers)
     test_tensors = tuple(torch.from_numpy(np.concatenate(v)).to(device) for v in zip(*[t[1:] for t in test]))
     results = {}
     for label in ("best", "latest"):
