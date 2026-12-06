@@ -30,6 +30,7 @@ app = modal.App("ping-gp4-laps", image=image)
 GP4_TRACKS = {p.name for p in (BASE / "gp4-tracks").iterdir()} if (BASE / "gp4-tracks").is_dir() else set()
 DEV4 = ["WindA", "WindB", "TightA", "TightB", "ChicaneA", "ChicaneB", "PinchA", "PinchB"]
 SEAL4 = ["SealWind", "SealTight", "SealChicane", "SealPinch", "SealMixA", "SealMixB"]
+FINAL6 = ["FinalWind", "FinalTight", "FinalChicane", "FinalPinch", "FinalMixA", "FinalMixB"]
 
 
 def synth_dir(track: str) -> str:
@@ -37,7 +38,7 @@ def synth_dir(track: str) -> str:
         return "/root/fresh-tracks"
     if track.startswith("Holdout"):
         return "/root/holdout-tracks"
-    if track in GP4_TRACKS or track in DEV4 or track in SEAL4:
+    if track in GP4_TRACKS or track in DEV4 or track in SEAL4 or track in FINAL6:
         return "/root/gp4-tracks"
     return "/root/synth-tracks"
 

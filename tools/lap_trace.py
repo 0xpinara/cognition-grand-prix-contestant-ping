@@ -23,6 +23,8 @@ def main():
     ap.add_argument("--weights", type=Path, default=ROOT.parent / "weights-rookie-godot")
     ap.add_argument("--config-json", default="{}")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--width", type=int, default=160)
+    ap.add_argument("--height", type=int, default=120)
     a = ap.parse_args()
     from participants import ping_driver
     from participants.ping_driver import Driver, SafetyConfig
@@ -77,7 +79,7 @@ def main():
         env.step = step
         return env
     tt.make_env = make_env
-    res = tt.run_lap(policy, tt.TimeTrialConfig(map_name=a.track, seed=a.seed, camera_seed=a.seed), cutoff_s=220)
+    res = tt.run_lap(policy, tt.TimeTrialConfig(map_name=a.track, seed=a.seed, camera_seed=a.seed, image_width=a.width, image_height=a.height), cutoff_s=220)
     P = np.asarray(poses)[4::5]           # control period = 5 physics steps
     n = min(len(P), len(rows))
     R = np.asarray(rows)[:n]

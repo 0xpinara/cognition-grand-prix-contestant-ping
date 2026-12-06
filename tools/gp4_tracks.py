@@ -38,6 +38,13 @@ SEAL4 = {
     "SealChicane": (4931, "chicane", "hairpin"), "SealPinch": (4941, "pinch", "plain"),
     "SealMixA": (4951, "mix", "hairpin"), "SealMixB": (4961, "mix", "plain"),
 }
+# FINAL6: generated after SEAL4 had been used once for a configuration decision; run only for the final
+# release gate of the final candidates.
+FINAL6 = {
+    "FinalWind": (5011, "wind", "plain"), "FinalTight": (5021, "tight", "hairpin"),
+    "FinalChicane": (5031, "chicane", "plain"), "FinalPinch": (5041, "pinch", "hairpin"),
+    "FinalMixA": (5051, "mix", "plain"), "FinalMixB": (5061, "mix", "hairpin"),
+}
 BANDS = {   # (frac of lap with curvature > 0.3, p99 range, max curvature)
     "wind": ((0.06, 0.18), (0.40, 0.85), 1.20),
     "tight": ((0.08, 0.24), (0.60, 1.05), 1.25),
@@ -192,7 +199,8 @@ def _job(item):
 if __name__ == "__main__":
     from multiprocessing import Pool
     out = Path(sys.argv[1])
-    items = [(group, name, spec) for group, specs in (("DEV4", DEV4), ("SEAL4", SEAL4)) for name, spec in specs.items()]
+    items = [(group, name, spec) for group, specs in (("DEV4", DEV4), ("SEAL4", SEAL4), ("FINAL6", FINAL6))
+             for name, spec in specs.items()]
     with Pool(min(8, len(items))) as pool:
         built = pool.map(_job, items)
     for group, name, seed, kind, start, rows, attempts in built:

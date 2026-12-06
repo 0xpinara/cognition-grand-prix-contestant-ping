@@ -15,7 +15,7 @@ BASE = ROOT.parent
 IGNORE = [".git", "**/__pycache__", "**/*.pyc"]
 TREES = {"AD2": BASE / "exp" / "tree-AD2", "CONST": BASE / "diag-constant", "A4C": BASE / "a4-conservative", "G2N": BASE / "g2-noot",
          "G2CN": BASE / "g2c-noot", "G2NH": BASE / "g2nh", "G2CNH": BASE / "g2cnh", "AD": BASE / "exp" / "tree-AD",
-         "G3": BASE / "g3"}
+         "G3": BASE / "g3", "G4P": BASE / "gp4-primary", "G4H": BASE / "gp4-hidden", "G4C": BASE / "gp4-conservative"}
 vol = modal.Volume.from_name("grand-prix-dataset")
 image = (modal.Image.debian_slim(python_version="3.12")
          .add_local_dir(BASE / "cognition-grand-prix-sim", "/root/sim", copy=True, ignore=IGNORE)
@@ -27,7 +27,7 @@ for name, tree in TREES.items():
         if (tree / "participants").is_dir():
             image = image.add_local_dir(tree / "participants", f"/root/trees/{name}/participants", ignore=IGNORE)
         image = image.add_local_file(tree / "driver.py", f"/root/trees/{name}/driver.py")
-app = modal.App("ping-gp3-soak", image=image)
+app = modal.App("ping-gp4-soak", image=image)
 SHARD = "/data/dataset/shards/Spa_race_godot.npz"
 
 

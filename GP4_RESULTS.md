@@ -51,4 +51,56 @@ so the braking happens before turn-in.
 
 ## Experiments (Modal CPU, gp-sim, paired against the GP3 primary)
 
-(filled in below as runs complete)
+Solo laps (phase practice = qualifying rules). "valid" = completed with 0 excursions and positive progress.
+Δ = mean paired lap-time change against the GP3 primary on the same circuit/seed/start.
+
+| Run | Laps | Variant | Valid | Δ | Notes |
+| --- | --- | --- | --- | --- | --- |
+| v1 160x120, 7 circuits x 2 seeds | 112 | a_lat 8 / a_lat 9 + predictive 8 | 14/14, 14/14 | -1.7 % / -2.8 % | predictive braking alone: +0.9-1.5 %, one wall collision |
+| v2 160x120, 18 circuits x 2 seeds x 2 starts | 504 | understeer_k 0.0015 / 0.0020 / 0.0028 | 69/72, 71/72, 68/72 | -2.2 / -2.8 / -3.6 % | spins at sharp corners after straights; racing line: 66-69/72 (rejected) |
+| v3 same, 3 seeds | 756 | predictive look-ahead variants (5) | 103-107/108 | -1.7 to -3.3 % | all fail more than the GP3 primary (107/108); predictive rejected |
+| v4 same, 4 seeds | 1008 | sight-distance cap variants (5) | 144/144 each | -1.0 to -1.7 % | GP3 primary 142/144 (spin, wall) |
+| v5 **320x240**, 18 circuits x 4 seeds x 2 starts | 720 | us15+lat8 without cap / with cap 4.5 / cap 5.0-b7 / us20 + cap 5.0-b7 | **138/144**, 144, 144, 144 | -3.6 / -1.7 / -2.8 / -3.3 % | without the cap the faster car crashes (4x on ChicaneA); GP3 primary 142/144 |
+| v6 320x240, SEAL4 + 12 others x 2 seeds x 3 starts | 432 | primary draft / hidden / conservative | 107/108, 108/108, 108/108 | -3.3 / -1.7 / +59 % | GP3 primary 105/108 (3 spins); primary draft failed once on SealTight (hairpin after an S-bend while steering: cap was straight-only) |
+
+Race-phase laps (race limits in clear air):
+
+| Run | Laps | Variant | Valid | Δ |
+| --- | --- | --- | --- | --- |
+| r1 160x120, 18 circuits x 3 seeds x 2 starts | 432 | GP3 race limits / R1 (pace 1.4, 7.6 m/s, a_lat 7) / R2 (pace 1.5, 8.0 m/s, a_lat 7) | 108/108 each | -1.1 / -7.3 / -10.3 % |
+| r2 320x240, SEAL4 + 8 others x 2 seeds x 3 starts | 336 | primary (R2) / hidden (R1) / conservative | 84/84 each | -12.3 / -7.6 / +42 % |
+
+Multi-car (Devin's harness: GP3 targeted 12 + random seeds 42/7/2026/31337, GP4 Zandvoort targeted 14 +
+random seeds 101/202/303/404; 146 scenarios per variant): GP3 primary, Devin 145e0f2, R0, R1, R2 and the
+integrated candidate all 0 collisions, 0 wall contacts, 0 excursions; identical minimum gaps (0.053 m in
+Z1, same for every variant: near cars every variant runs the same conservative envelope); targeted
+progress R2 615 m vs GP3 primary 600 m (GP4 set) and 433 vs 425 m (GP3 set).
+
+Missed actions (2 % of ticks start a 150 ms held command, 8 circuits x 3 seeds): GP3 primary 17/24,
+pace variant 21/24, pace + Devin's miss recovery 18/24 at +8.5 % lap time, GP3 + miss recovery 20/24 at
++9.8 %. Miss recovery: no robustness gain, large pace cost -> not adopted.
+
+## Devin's GP4 racecraft candidate `145e0f2a0a3ac8e8ac57c16ff0e4e7d0a575bfd7`
+
+Based on the GP3 primary; same solo pace (Zandvoort 51.26 s). Ported behind flags; with the flags on,
+our tree produces bit-identical actions to 145e0f2 in all 28 of Devin's GP4 scenarios.
+
+| Change | Decision | Evidence |
+| --- | --- | --- |
+| Conservative envelope on grip < 0.72, wear > 0.65, damage >= 0.20, >= 2 track-limit strikes, no road, pit entry/exit | **adopted** (`hazard_gating`) | no cost in normal running (solo and multi-car identical); 2 strikes keeps a margin to the 3-breach race penalty |
+| Opponent-track gate scaled by the tick gap | **adopted** (`radar_dt_gate`) | correctness fix, only active after a skipped tick |
+| `"not_required"` treated as on-track for the stopped-car pass wait | **adopted** (part of `hazard_gating`) | pit requests unchanged; pit compliance 15/15 |
+| Missed-action recovery (wider steering for 2 ticks + envelope after a tick gap) | **not adopted** (`miss_recovery` off) | no gain under injected misses, +8.5 % lap time; would also slow qualifying laps after any skipped tick |
+| `gc.disable()` | **not adopted** | no measured latency benefit over the periodic `gc.freeze()` (GP3 soak: 3 collections <= 0.10 ms per race); leaves cycles uncollected |
+
+## Devin's blended CNN challenger (`692ec1c` + c3 blended weights) and learned steering
+
+Independent evaluation (423 laps, 216 multi-car scenarios, 320x240; full report in
+`exp/gp4/challenger/CHALLENGER_EVAL.md`, outside the repo):
+- the blended checkpoint's CNN is byte-identical to our c1 and its Rookie to rookie-godot; the blend is a
+  run-time rule on the older A4 safety layer;
+- as shipped: 52/52 valid but +8.45 s (+17.5 %) per lap, slower on every pair; less progress in traffic;
+- CNN steering inside our architecture (`steer_source="cnn"`): -0.40 s per lap, but 3 deterministic wall
+  crashes on TightA from the off-line start on Linux, wider line (worst edge margin -0.12 m), a 4.6 cm
+  box overlap in a side-by-side corner, no recovery or occlusion benefit.
+Decision: neither is integrated; no learned-steering change for GP4-GP6.
