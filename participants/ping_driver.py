@@ -87,6 +87,8 @@ class SafetyConfig:
     traffic_zone_lat_m: float = 2.5
     traffic_decay: float = 0.975        # per tick (~2 s back to clear-air limits)
     overtake_pack_guard: bool = True     # overtake only a single car with a 12 m clear lane
+    active_overtaking: bool = True       # False: never start a pass (predictive avoidance stays on)
+    overtake_strict: bool = False        # pass only non-drifting cars with >= 0.45 m edge room; abort on drift
 
 
 def _finite(value, default: float) -> float:
@@ -395,7 +397,13 @@ class Driver:
             self._overtake_ticks = 0
         elif self._overtake_side:
             self._overtake_ticks += 1
-            if (blocker is None and self._overtake_ticks > 20) or abs(steer_target) > 0.24 \
+            abort = False
+            if cfg.overtake_strict:
+                edges_now = get_edges()
+                margin_now = (edges_now[1] if self._overtake_side > 0 else -edges_now[0]) if edges_now is not None else 0.0
+                drift = self._track_velocity(blocker) if blocker is not None else None
+                abort = margin_now < 0.45 or (drift is not None and self._overtake_side * drift[1] > 0.20)
+            if abort or (blocker is None and self._overtake_ticks > 20) or abs(steer_target) > 0.24 \
                     or self._overtake_ticks > 160:
                 self._overtake_side = 0
                 self._overtake_ticks = 0
@@ -417,7 +425,7 @@ class Driver:
                 elif edge_margin > 0.28:
                     # Passing alongside/ahead: hold slight offset until clear.
                     steer = float(np.clip(steer + self._overtake_side * 0.04, -MAX_STEER_RAD, MAX_STEER_RAD))
-        elif (blocker is not None and 0.8 <= blocker[0] <= 6.0 and speed_now > 1.0
+        elif (cfg.active_overtaking and blocker is not None and 0.8 <= blocker[0] <= 6.0 and speed_now > 1.0
               and speed_target > speed_now + 0.4 and abs(steer_target) < 0.16):
             edges = get_edges()
             if edges is not None:
@@ -432,6 +440,12 @@ class Driver:
                 guard_ok = (not cfg.overtake_pack_guard
                             or (self._cars_ahead(observation, 15.0) <= 1
                                 and self._lane_clear(observation, side, ahead_m=12.0)))
+                if guard_ok and cfg.overtake_strict and side != 0:
+                    room = room_left if side > 0 else room_right
+                    drift = self._track_velocity(blocker)
+                    guard_ok = (room >= 0.45 and (drift is None or abs(drift[1]) <= 0.15)
+                                and sum(1 for lon, lat in self._valid_cars(observation)
+                                        if 0.0 < lon <= 15.0 and abs(lat) <= 7.0) <= 1)
                 if side != 0 and guard_ok and self._lane_clear(observation, side):
                     self._overtake_side = side
                     self._overtake_ticks = 0
@@ -518,6 +532,16 @@ class Driver:
                 continue
             if math.isfinite(lon) and math.isfinite(lat):
                 yield lon, lat
+
+    def _track_velocity(self, blocker) -> tuple[float, float] | None:
+        """(v_lon, v_lat) of the tracked car nearest to the blocker (bumper gap, lateral), if any."""
+        gap, lat = blocker
+        best, best_d = None, 1.0
+        for t_lon, t_lat, v_lon, v_lat in self._opp_tracks:
+            d = abs(t_lat - lat) + abs(t_lon - (gap + CAR_LENGTH_M))
+            if d < best_d:
+                best, best_d = (v_lon, v_lat), d
+        return best
 
     def _cars_ahead(self, observation: Observation, ahead_m: float) -> int:
         return sum(1 for lon, lat in self._valid_cars(observation) if 0.0 < lon <= ahead_m and abs(lat) < 2.5)
