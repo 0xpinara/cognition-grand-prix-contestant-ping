@@ -161,6 +161,7 @@ class Driver:
         self._overtake_ticks = 0
         self._opp_tracks: list[tuple[float, float, float, float]] = []
         self._traffic = 0.0
+        self._miss_recovery = 0
         self._last_tick = -1
         self._geometry = None
         self._jitter = 0.0
@@ -188,8 +189,9 @@ class Driver:
                 raise FileNotFoundError(f"steer_source={self.config.steer_source!r} needs {CNN_CHECKPOINT} in {weights_dir}")
             self._cnn = load_challenger_policy(weights_dir / CNN_CHECKPOINT)
         self._warm_up()
-        gc.collect()                                         # keep collector pauses out of control ticks
-        gc.freeze()
+        gc.collect()                                         # eliminate cyclic GC stop-the-world pauses
+        gc.freeze()                                          # during timed ticks (refcounting frees arrays)
+        gc.disable()
         # The first timed drive() freezes again, covering what the host allocated after load().
         self._since_freeze = max(0, self.config.gc_refreeze_ticks - 1)
 
@@ -352,12 +354,19 @@ class Driver:
         cfg = self.config
         tick = getattr(observation, "tick", None)
         dt = 0.05
+        missed = False
         if isinstance(tick, int):
             if tick == 0 and self._last_tick > 0:
                 self._reset_state()
             elif self._last_tick >= 0 and tick > self._last_tick:
-                dt = min(0.25, max(0.02, 0.05 * (tick - self._last_tick)))
+                gap_ticks = tick - self._last_tick
+                if gap_ticks >= 2:
+                    missed = True
+                    self._miss_recovery = max(self._miss_recovery, 6)
+                dt = min(0.25, max(0.02, 0.05 * gap_ticks))
             self._last_tick = tick
+        if self._miss_recovery > 0 and not missed:
+            self._miss_recovery -= 1
 
         speed_now = max(0.0, _finite(observation.speed_mps, 0.0))
         base = self._model(observation)
@@ -367,7 +376,8 @@ class Driver:
             steer_target = _finite(base[0], self._steer)
             speed_target = _finite(base[1], cfg.no_road_speed_mps)
 
-        step = cfg.steer_rate_rad
+        # After 1-2 missed actions (stale command held 100-150 ms), allow faster steering recovery.
+        step = cfg.steer_rate_rad * (1.4 if self._miss_recovery >= 4 else 1.0)
         steer = float(np.clip(steer_target, self._steer - step, self._steer + step))
 
         try:
@@ -402,7 +412,8 @@ class Driver:
         # after stuck_ticks; a positively identified pit-lane/box state never passes; any unknown
         # state is not assumed safe and waits 6x stuck_ticks (18 s), so it cannot deadlock either.
         on_track = pit_status in ("none", "", "track", "on_track", "racing", "requested", "queued", "pending",
-                                  "open", "closed", "window_open", "window_closed", "available", "unavailable")
+                                  "open", "closed", "window_open", "window_closed", "available", "unavailable",
+                                  "not_required")
         in_pit = (not on_track) and any(word in pit_status for word in (
             "lane", "box", "servic", "pitting", "in_pit", "entry", "entering", "exit"))
         pass_wait = cfg.stuck_ticks * (1 if on_track else 6)
@@ -520,7 +531,10 @@ class Driver:
 
         steer = float(np.clip(steer, steer_low, steer_high))
 
-        tau = self._traffic_level(observation, in_pit) if cfg.traffic_aware else 0.0
+        hazard = (in_pit or self._miss_recovery > 0 or grip < 0.72 or wear > 0.65
+                  or damage >= 0.20 or strikes >= 2 or base is None
+                  or pit_status in ("pit_entry", "pit_exit"))
+        tau = self._traffic_level(observation, hazard) if cfg.traffic_aware else 0.0
         base_pace = cfg.race_pace if getattr(observation, "phase", "") == "race" else cfg.pace
         if tau > 0.0 and cfg.traffic_pace < base_pace:
             base_pace += tau * (cfg.traffic_pace - base_pace)
@@ -646,7 +660,8 @@ class Driver:
 
     def _match_track(self, lon: float, lat: float, prev_tracks: list[tuple[float, float, float, float]],
                      used: set[int], dt: float) -> tuple[float, float]:
-        best_i, best_d2 = -1, 0.85 * 0.85
+        max_d = 0.85 * max(1.0, dt / 0.05)
+        best_i, best_d2 = -1, max_d * max_d
         for i, (plon, plat, _, _) in enumerate(prev_tracks):
             if i in used:
                 continue

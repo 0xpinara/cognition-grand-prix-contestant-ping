@@ -222,6 +222,8 @@ def run_scenario(
     corrupt_slot: str | None = None,
     shuffle_slots: bool = False,
     stale_every: int = 0,
+    missed_action_ticks: set[int] | None = None,
+    pit_status: str = "none",
     reset_tick_at: int = -1,
     seed: int = 0,
 ) -> dict:
@@ -331,7 +333,7 @@ def run_scenario(
                     gap_ahead_m=None, gap_behind_m=None,
                     grip_fraction=grip_fraction,
                     pit_window_open=pit_window_open,
-                    pit_status="none",
+                    pit_status=pit_status,
                     pit_requested=pit_requests > 0,
                     mandatory_stop_served=mandatory_stop_served,
                     tyre_compound="medium",
@@ -357,24 +359,28 @@ def run_scenario(
                     )
                     last_obs = obs
 
-                import time
-                t0 = time.perf_counter()
-                try:
-                    raw = driver.drive(obs)
-                    action = coerce_action(raw)
-                    if getattr(raw, "pit_request", False):
-                        pit_requests += 1
-                except Exception:
-                    exceptions += 1
-                    action = Action(0.0, 0.0)
-                dt_ms = (time.perf_counter() - t0) * 1e3
-                if dt_ms > max_step_ms:
-                    max_step_ms = dt_ms
+                if missed_action_ticks and tick in missed_action_ticks:
+                    # Simulate official deadline miss: simulator holds previous command.
+                    pass
+                else:
+                    import time
+                    t0 = time.perf_counter()
+                    try:
+                        raw = driver.drive(obs)
+                        action = coerce_action(raw)
+                        if getattr(raw, "pit_request", False):
+                            pit_requests += 1
+                    except Exception:
+                        exceptions += 1
+                        action = Action(0.0, 0.0)
+                    dt_ms = (time.perf_counter() - t0) * 1e3
+                    if dt_ms > max_step_ms:
+                        max_step_ms = dt_ms
 
-                # Apply grip scaling to effective max speed / braking isn't in F1TENTH ST directly,
-                # so we pass commanded action directly to physics.
-                control[0, 0] = action.steering_rad
-                control[0, 1] = min(action.target_speed_mps, 8.0)
+                    # Apply grip scaling to effective max speed / braking isn't in F1TENTH ST directly,
+                    # so we pass commanded action directly to physics.
+                    control[0, 0] = action.steering_rad
+                    control[0, 1] = min(action.target_speed_mps, 8.0)
 
                 for idx, spec in enumerate(opponents, start=1):
                     ox = float(state["poses_x"][idx])

@@ -419,3 +419,34 @@ class G2TrafficAwareTest(unittest.TestCase):
         for t in range(10, 30):
             policy.drive(obs([opp(3.0, 0.0), opp(9.0, -0.6)], speed=3.0, tick=t))
         self.assertEqual(policy._overtake_side, 0)
+
+    def test_missed_action_recovery_engages_traffic_cap_and_faster_steer_unwind(self):
+        from participants.ping_driver import SafetyConfig
+        policy = StubDriver((0.35, 5.0), config=SafetyConfig())
+        policy.drive(obs([], speed=5.0, tick=10))
+        policy.output = (-0.35, 5.0)
+        # Simulate 2 missed actions (tick jumps 10 -> 13, dt=0.15s)
+        act = policy.drive(obs([], speed=5.0, tick=13))
+        self.assertEqual(policy._traffic, 1.0)
+        # Widened 1.4x steer rate allows faster unwind than normal 0.15 rad/tick
+        self.assertLess(act.steering_rad, 0.15 - 0.15)
+
+    def test_low_grip_and_strikes_engage_traffic_envelope_while_godot_fresh_stays_clear(self):
+        from participants.ping_driver import SafetyConfig
+        p_fresh = StubDriver((0.0, 5.0), config=SafetyConfig())
+        p_fresh.drive(obs([], speed=5.0, tick=1, situation=sit(lap=1, window=False, served=False, grip=0.865)))
+        self.assertEqual(p_fresh._traffic, 0.0)
+        p_worn = StubDriver((0.0, 5.0), config=SafetyConfig())
+        p_worn.drive(obs([], speed=5.0, tick=1, situation=sit(lap=6, window=False, served=True, grip=0.65)))
+        self.assertEqual(p_worn._traffic, 1.0)
+        p_strikes = StubDriver((0.0, 5.0), config=SafetyConfig())
+        p_strikes.drive(Observation(np.zeros((24, 32, 3), dtype=np.uint8), 5.0, 1, "race",
+                                    car_state=CarState(track_limit_strikes=2)))
+        self.assertEqual(p_strikes._traffic, 1.0)
+
+    def test_match_track_scales_gate_with_dt_after_missed_ticks(self):
+        policy = StubDriver((0.0, 4.0))
+        # Opponent moved 1.1m over dt=0.15s (2 missed ticks); gate must still match
+        v_lon, v_lat = policy._match_track(3.9, 0.0, [(5.0, 0.0, -5.0, 0.0)], set(), dt=0.15)
+        self.assertLess(v_lon, -4.0)
+
