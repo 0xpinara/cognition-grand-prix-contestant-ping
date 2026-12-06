@@ -309,3 +309,40 @@ class RobustnessAndFallbackTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class A4GuaranteesTest(unittest.TestCase):
+    """A4: always one stop despite contradictory race_info; unknown pit_status not assumed safe."""
+
+    def test_stops_even_when_race_info_marks_the_stop_optional(self):
+        policy = StubDriver((0.0, 4.0))
+        policy.choose_starting_tyre({**RACE_INFO, "mandatory_pit": False, "mandatory_two_compounds": False})
+        action = policy.drive(obs([], situation=sit(lap=2, window=True, served=False)))
+        self.assertTrue(action.pit_request)
+        self.assertNotEqual(action.pit_compound, "medium")
+
+    def test_stops_with_no_race_info_at_all(self):
+        policy = StubDriver((0.0, 4.0))                 # choose_starting_tyre never called
+        action = policy.drive(obs([], situation=sit(lap=3, window=True, served=False)))
+        self.assertTrue(action.pit_request)
+
+    def _steer_after(self, ticks, status):
+        policy = StubDriver((0.0, 4.0))
+        for i in range(ticks):
+            action = policy.drive(obs([opp(1.5, 0.0)], speed=0.0, tick=10 + i,
+                                      situation=sit(lap=1, window=False, served=False, pit_status=status)))
+        return action.steering_rad
+
+    def test_unknown_status_waits_six_times_longer_but_never_deadlocks(self):
+        n = StubDriver((0.0, 4.0)).config.stuck_ticks
+        self.assertEqual(self._steer_after(3 * n + 1, "mystery_state"), 0.0)
+        self.assertNotEqual(self._steer_after(6 * n + 1, "mystery_state"), 0.0)
+
+    def test_known_on_track_status_keeps_the_fast_recovery(self):
+        n = StubDriver((0.0, 4.0)).config.stuck_ticks
+        self.assertNotEqual(self._steer_after(n + 1, "racing"), 0.0)
+
+    def test_pit_lane_status_never_passes(self):
+        n = StubDriver((0.0, 4.0)).config.stuck_ticks
+        for status in ("pit_lane", "in_box", "servicing", "pit_entry", "pit_exit"):
+            self.assertEqual(self._steer_after(8 * n, status), 0.0, status)

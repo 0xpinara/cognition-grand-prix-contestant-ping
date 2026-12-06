@@ -239,8 +239,14 @@ class Driver:
 
         situation = getattr(observation, "situation", None)
         pit_status = str(getattr(situation, "pit_status", "none") or "none").lower()
-        in_pit = any(word in pit_status for word in (
-            "lane", "box", "servic", "pitting", "in_pit", "entering", "exiting"))
+        # pit_status values are undocumented: known on-track states allow the stopped-car pass
+        # after stuck_ticks; a positively identified pit-lane/box state never passes; any unknown
+        # state is not assumed safe and waits 6x stuck_ticks (18 s), so it cannot deadlock either.
+        on_track = pit_status in ("none", "", "track", "on_track", "racing", "requested", "queued", "pending",
+                                  "open", "closed", "window_open", "window_closed", "available", "unavailable")
+        in_pit = (not on_track) and any(word in pit_status for word in (
+            "lane", "box", "servic", "pitting", "in_pit", "entry", "entering", "exit"))
+        pass_wait = cfg.stuck_ticks * (1 if on_track else 6)
 
         if self._pass_side:                                  # slow pass around a car that stopped
             self._pass_ticks += 1
@@ -275,7 +281,7 @@ class Driver:
         elif (blocker is not None and limit < 0.5 and speed_now < 0.3 and speed_target > 1.0
               and not in_pit):
             self._held += 1
-            if self._held >= cfg.stuck_ticks:
+            if self._held >= pass_wait:
                 lat = blocker[1]
                 try:
                     edges = road_edges_near(observation.frame)
@@ -426,7 +432,9 @@ class Driver:
         else:
             self._compound_change_ticks = 0
         done = served or satisfied or self._stop_done
-        must = (bool(info.get("mandatory_pit", True)) and not done) or (
+        # A car that never pits scores zero: one stop on a new compound is always made, even if
+        # race_info is missing or marks the stop optional (contradictory metadata).
+        must = (not done) or (
             bool(info.get("mandatory_two_compounds", True)) and not (satisfied or self._stop_done))
         cliff_emergency = (not must) and window and wear >= spec["cliff_wear"] + 0.04 and (total - lap) >= 2
         if not (must or cliff_emergency):
