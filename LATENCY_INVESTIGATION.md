@@ -66,3 +66,49 @@ Weights for all: `piax0x/ping-gp2-weights@2cc86791dd823feccd665ccbbd32368c1d5b52
 3. Is the worker one persistent process per run, or restarted per request?
 4. What CPU share does the practice sandbox get, and is the Godot renderer co-located?
 5. Do the logs break the ~300 ms down (queueing, transport, worker decode, policy call)?
+
+# GP2 judged telemetry (A4C `bf5b88e`) — the race retirement and what GP3 changes
+
+| Stage | Status | p50 (ms) | p95 (ms) | Max (ms) | Deadline misses |
+| --- | --- | --- | --- | --- | --- |
+| Q1 | DNF | 49.9 | 113.6 | 251.0 | 9 |
+| Q2 | CLASSIFIED (101.890 s) | 48.3 | 109.9 | 251.0 | 6 |
+| Q3 | DNF | 50.2 | 52.6 | 250.7 | 1 |
+| Race | RETIRED | 4.4 | 5.7 | 51.7 | 1 |
+
+**The race was lost by 1.7 ms.** One reply took 51.7 ms against the 50 ms race deadline; a worker timeout
+closes the process. Every other race tick was normal: p50 4.4 / p95 5.7 ms matches our official-path
+measurement of A4C (4.5 ms p50, `tools/e2e_bench.py`). So the driver was not slow in general; a single
+~47 ms excursion above its normal cost ended the race. Tick-level timing is not in the released replays,
+so the tick (race start, pit stop or mid-race) is unknown.
+
+**What the driver can and cannot explain** (`tools/spike_profile.py`, `tools/modal_spike.py`, Devin's
+GP3 scenario suites with 1–4 radar cars, per-tick wall time, thread CPU time and GC callbacks):
+- Linux (Modal, 1 vCPU): worst in-process `drive()` 7.4 ms (A4C), 5.7 ms (G2N), 5.8 ms (8fcdaf3) over
+  ~40 race scenarios each; no GC collection inside any tick; no Python or NumPy warnings.
+- macOS: every tick above 5 ms had 1.5–2.8 ms of CPU time and 6–22 ms of wall time, i.e. the thread was
+  descheduled; the first race tick with opponents costs 2–3.5 ms (median 1.4 ms).
+- A full collection over the imported heap costs 11–26 ms on this Mac (seen in the harness); A4C froze
+  the heap after `load()`, but objects the host allocates later are not covered.
+- `choose_starting_tyre()` (template search, O(compounds² × pit window × laps)) costs 0.3 ms for the
+  default 10-lap race but 72 ms for 80 laps (`tools/abi_check.py`). If the runner times that call like
+  an action, a long race would miss the deadline at the start.
+
+**Qualifying** p50 ≈ 50 ms (11× the race median with identical code) and a ~251 ms ceiling in all three
+stages: the qualifying path was dominated by something other than the policy (the same driver answers in
+~4.4 ms in the race). The Q1/Q3 DNFs coincide with hitting that ceiling. Question for the organizers.
+
+**GP3 changes (all in `ping-gp3-final` / `ping-gp3-final-conservative`; driving logic unchanged):**
+1. `choose_starting_tyre()` via prefix sums: bit-identical choices to the original search (oracle test
+   over >1000 race_info cases), 0.6 ms worst case.
+2. Race-path warm-up inside `load()` (radar traffic ahead/alongside/behind, pit statuses, missing road,
+   exception fallback) followed by a full reset — actions identical with and without it.
+3. `gc.freeze()` at the first timed tick and every 600 ticks (O(1)): no collection ever walks objects alive
+   at those points, so pauses stay bounded however much the host allocates; cycles are still collected.
+4. `np.errstate` + module-scoped RuntimeWarning filter: no warning formatting or source-line I/O mid-race.
+5. Verified at race length: `tools/race_soak.py` (official JSON-lines path, scripted pit stop, 4 radar cars,
+   54,000 steps as two back-to-back races, idle / hostile-NaN / quarter-CPU-with-burners profiles).
+
+**Questions for the organizers:** tick and race lap of the 51.7 ms reply; race `total_laps` at Spa; whether
+`choose_starting_tyre` is timed; what the qualifying latency includes; the race `pit_status` vocabulary
+(does `not_required` ever appear before the mandatory stop is served?).

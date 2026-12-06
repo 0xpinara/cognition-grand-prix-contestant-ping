@@ -16,7 +16,7 @@ IGNORE = [".git", "**/__pycache__", "**/*.pyc"]
 CANDIDATE_TREES = {
     "A4": BASE / "a4", "A4C": BASE / "a4-conservative", "G1": BASE / "g1", "RC": BASE / "exp" / "tree-RC",
     "G2": BASE / "g2", "G2C": BASE / "g2-conservative", "G2b": BASE / "g2b",
-    "G2noot": BASE / "g2-noot", "G2strict": BASE / "g2-strict", "G2s30": BASE / "g2-strict30", "G2CN": BASE / "g2c-noot",
+    "G2noot": BASE / "g2-noot", "G2strict": BASE / "g2-strict", "G2s30": BASE / "g2-strict30", "G2CN": BASE / "g2c-noot", "AD": BASE / "exp" / "tree-AD", "AD2": BASE / "exp" / "tree-AD2", "G2NF": BASE / "g2nh", "G2CNF": BASE / "g2cnh",
 }
 HARNESS = BASE / "exp" / "tree-RC" / "tools"
 image = (modal.Image.debian_slim(python_version="3.12")
