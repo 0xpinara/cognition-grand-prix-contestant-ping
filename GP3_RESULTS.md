@@ -77,3 +77,50 @@ Settings (all other logic = A4): pace 1.5 solo / 1.3 race; cornering a_lat 7.0 s
 | Anonymous pinned verification | VERIFIED (Silverstone 67.26 s, 0 excursions) |
 
 Fallback: A4C `bf5b88e` (validated GP2 deployment).
+
+## G2 integration — Devin's racecraft (`devin/gp3-racecraft` e731366) + G1 limits
+
+### Independent audit of e731366
+- Unit tests pass; static check passes (imports numpy + `simulation.grand_prix.policy` only).
+- Zero-BLAS perception: centre line identical on 2,100 Godot/perturbed frames; predictions differ by ≤ 3.6e-14.
+- Devin's 28-scenario benchmark (12 targeted Spa + 16 randomized) via `tools/modal_bench.py` (fixed harness):
+
+| Candidate | Targeted | Seed 42 (Devin dev) | Seed 7 (indep.) | Seed 2026 (indep.) |
+| --- | --- | --- | --- | --- |
+| A4 | 3 collisions | 0 | 0 | 0 |
+| A4C | 1 | 0 | 0 | 0 |
+| G1 | 1 (side-by-side corner) | 0 | 0 | 0 |
+| racecraft e731366 | 0 | 0 | 0 | **1** (R_Spielberg_01) |
+
+Trace of the seed-2026 contact: an **active overtake** started (the second car was 6.5 m lateral in a bend,
+so the lane looked clear); the overtaken car came alongside and drifted inward while our car sat near the
+track edge with no room left to evade.
+
+### G2 variants (all on e731366 + G1 limits + traffic-aware control)
+Traffic-aware control: any car within 15 m ahead / 4 m behind / 2.5 m lateral (or the pit lane) blends the
+limits to A4's race values (pace 1.2, a_lat 5.0, top speed 6.8); ~2 s decay back to clear-air limits.
+
+| Variant | Targeted | Seeds 42 / 7 / 2026 | Progress vs racecraft |
+| --- | --- | --- | --- |
+| G2 (overtaking on, pack guard) | 0 | 0 / 0 / **1** | ≈ |
+| G2b (clear-air race limits at solo level) | 0 | 0 / 0 / **1** | +2–4 % |
+| G2C (conservative, overtaking on) | **1** (3 m cut-in) | 0 / 0 / 0 | lower |
+| G2 strict overtaking guard (0.15 or 0.30 m/s drift) | 0 | 0 / 0 / 0 | ≈ no-overtake (passes never complete) |
+| **G2N (no active overtaking)** | **0** | **0 / 0 / 0** | −7 % targeted (no passes) |
+
+### Final pair — fresh independent seeds 31337 and 4242 (never used before)
+
+| Candidate | Targeted | Seed 31337 | Seed 4242 | Devin original 12 |
+| --- | --- | --- | --- | --- |
+| **G2N** `ping-gp3-g2n` @ `51572533a35ce382bbc1cd6928a34fd24da6b19f` | **0/12** | **0/16** | **0/16** | **12/12** |
+| **G2CN** `ping-gp3-g2cn` @ `c1680dd9c16c16d5c1598dc4d648ff6dbb745377` | **0/12** | **0/16** | **0/16** | **12/12** |
+| A4C | 1/12 | 0/16 | 0/16 | — |
+| G1 | 1/12 | 0/16 | 0/16 | 12/12 |
+
+G2N: 0 collisions in all 92 multiplayer scenarios run (targeted + 5 randomized seeds). Solo laps are
+identical to G1 (Silverstone 67.26 s, Spa 77.51 s, Zandvoort 51.26 s), so G1's solo robustness and sealed
+holdout evidence (12/12 + 24/24) carry over; G2CN solo laps are identical to A4C. Radar sign conventions
+0/30 collisions, pit compliance unchanged, full-path latency max 4.9–28.4 ms (0 ticks > 50 ms; isolated
+single ticks of 26–28 ms also occur for the constant policy), anonymous pinned verification passed for
+both. My 1D battery cannot model lateral evasion: at G2N/G1 pace the 3 m cut-in and inward drift are
+unavoidable there, while the 2D harness (which models evasion) shows G2N avoiding both and A4C hitting T4.
