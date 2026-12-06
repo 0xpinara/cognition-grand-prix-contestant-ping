@@ -276,10 +276,10 @@ pace 1.0. Weights for both: `piax0x/ping-gp2-weights@2cc86791dd823feccd665ccbbd3
 | Linux x86 latency (Modal 2 vCPU, 5,000 ticks, real 320×240 frames, 4 radar cars) | `modal run tools/modal_latency.py` | policy p99 1.60 ms, max 3.10 ms; round trip p99 4.01, max 6.31 ms | p99 1.89 ms, max 16.07 ms; round trip max 6.98 ms |
 | Radar sign conventions (closing ±, track_gap +/−/abs/0) | `tools/radar_sign_check.py` | 0 collisions in all 30 runs (min gap 0.32–1.91 m) | (same logic) |
 | Pit compliance | `tools/pit_compliance_check.py` | one stop on a new compound in mandatory, lagging-flag and race_info-optional sequences; one cliff-emergency second stop when the new set is past the cliff; never outside the window | same |
-| Anonymous source + weights | `tools/verify_pinned.sh` | VERIFIED (Silverstone 78.56 s, 0 excursions) | VERIFY_A3BC |
-| Multi-car stress (Devin's 12 scenarios) | `tools/devin_multicar.py` | MULTICAR_A3B | MULTICAR_A3BC |
-| Four-circuit + quick robustness gate | `tools/compare_candidates.py --tier quick` | QUICK_A3B | QUICK_A3BC |
-| Novel circuits, off-centre starts, camera perturbations | `tools/compare_candidates.py --tier robust` (A3; A3b drives identically in solo laps) | ROBUST_A3 | — |
+| Anonymous source + weights | `tools/verify_pinned.sh` | VERIFIED (Silverstone 78.56 s, 0 excursions) | VERIFIED (Silverstone 106.04 s, 0 excursions) |
+| Multi-car stress (Devin's 12 scenarios) | `tools/devin_multicar.py` | 12/12 PASS (0 collisions, 0 excursions, 0 exceptions); stopped car while pitting: pass completes (45 s run: 114.9 m, held 18.2 s vs DEVIN 180.8 m / 6.2 s) — a ~12 s delay, no deadlock | 12/12 PASS (0 collisions, 0 excursions) |
+| Four-circuit + quick robustness gate | `tools/compare_candidates.py --tier quick` | PASS 8/8, lap times identical to A3/A2/DEVIN (Silverstone 78.56, Spielberg 56.00, Spa 91.16, Zandvoort 59.80, SilverstoneRev 78.21, SynthChicane 90.28, off-centre 78.39, painted car 78.50 s); battery collisions: close 3 m cut-in (−0.16 m), car drifting in from alongside (shared with DEVIN) | PASS 8/8 (Silverstone 106.04, Spielberg 76.75, Spa 123.43, Zandvoort 79.63 s); 0 battery collisions |
+| Novel circuits, off-centre starts, camera perturbations | `tools/compare_candidates.py --tier robust` (A3; A3b drives identically in solo laps) | 17/17 valid: 9 novel circuits (reversed public + synthetic), 4 off-centre starts, 4 camera perturbations (negative-offset starts rerun directly after a runner fix: A3b 78.52/91.22 s, A3bC 105.98/123.73 s) | — |
 
 Comparison with Devin's candidate on the same checks: DEVIN collides in 4 of 5 braking scenarios if
 `track_gap_m` uses the opposite sign, makes repeated stops when served flags lag (stops on laps 2, 4, 6,

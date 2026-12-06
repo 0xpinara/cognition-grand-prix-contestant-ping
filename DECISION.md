@@ -9,14 +9,14 @@ Weights repository (all): `https://huggingface.co/piax0x/ping-gp2-weights` @ `2c
 
 | Candidate | Source commit (branch) | Safety fixes | Pit / stuck-pass guarantees | Pace | Gate / pinned check |
 | --- | --- | --- | --- | --- | --- |
-| **A3b (primary)** | `09ddd8d10ba43ed47c28b5df4ec60a95abf15459` (`ping-gp2-a3b`) | Devin audit (all) | A2 + unknown `pit_status` never assumed safe (18 s wait), pit lane never passes | 1.3 / 1.2 | GATE_A3B |
-| **A3bC (conservative)** | `2a7e76aa24252d65fb3b966688af199dc4b9d7a5` (`ping-gp2-a3b-conservative`) | Devin audit (all) | as A3b | 1.0 / 1.0 | GATE_A3BC |
+| **A3b (primary)** | `09ddd8d10ba43ed47c28b5df4ec60a95abf15459` (`ping-gp2-a3b`) | Devin audit (all) | A2 + unknown `pit_status` never assumed safe (18 s wait), pit lane never passes | 1.3 / 1.2 | **PASS** — 56 tests, 12/12 multi-car, quick 8/8 + robust 17/17, all radar sign conventions safe, pit compliant, Linux p99 1.6 / max 3.1 ms, VERIFIED (78.56 s) |
+| **A3bC (conservative)** | `2a7e76aa24252d65fb3b966688af199dc4b9d7a5` (`ping-gp2-a3b-conservative`) | Devin audit (all) | as A3b | 1.0 / 1.0 | **PASS** — 12/12 multi-car, quick 8/8, 0 battery collisions, Linux p99 1.9 / max 16.1 ms, VERIFIED (106.04 s) |
 | A3 | `37ccd39e96d176cada094cab2b3fbae7ed08a086` (`ping-gp2-a3`) | Devin audit (all) | A2; unknown `pit_status` treated as on-track | 1.3 / 1.2 | superseded by A3b |
 | A3C | `c3937f9899a79dea2dcc0f59f02e897dc80910d9` (`ping-gp2-a3-conservative`) | Devin audit (all) | as A3 | 1.0 / 1.0 | superseded by A3bC |
-| DEVIN | `184278f9625aed971103e89831cd2c72cc8483ad` (`devin/audit`) | Devin audit (all) | A-era (stop depends on race_info flags; pass gated on pit_status strings) | 1.3 / 1.2 | GATE_DEVIN |
-| DEVINC | `ac7fcac725d347844f99e644a3f06a0f30029459` (`devin/audit-conservative`) | Devin audit (all) | A-era | 1.0 / 1.0 | GATE_DEVINC |
+| DEVIN | `184278f9625aed971103e89831cd2c72cc8483ad` (`devin/audit`) | Devin audit (all) | A-era (stop depends on race_info flags; pass gated on pit_status strings) | 1.3 / 1.2 | quick PASS 8/8; collides in 4/5 braking scenarios if `track_gap_m` sign is inverted; repeated stops when served flags lag; no stop if race_info marks it optional |
+| DEVINC | `ac7fcac725d347844f99e644a3f06a0f30029459` (`devin/audit-conservative`) | Devin audit (all) | A-era | 1.0 / 1.0 | quick PASS 8/8; same pit and sign issues as DEVIN |
 | A2 | `c0dd54b92a5e7a2137e5c139c1516782ab39e294` (`ping-gp2-a2`) | none | A2 | 1.3 / 1.2 | verified, 78.56 s |
-| A2C | `0b7ddc255cfc5ea34d93855c3790e68700744acc` (`ping-gp2-a2-conservative`) | none | A2 | 1.0 / 1.0 | GATE_A2C |
+| A2C | `0b7ddc255cfc5ea34d93855c3790e68700744acc` (`ping-gp2-a2-conservative`) | none | A2 | 1.0 / 1.0 | quick PASS 8/8 (Silverstone 106.04 s); no audit fixes (malformed radar slot → collision) |
 | A / B | `499824a…` / `b6b1af8…` | none | A-era | 1.3 / 1.0 | legacy rollback only |
 
 Never submit the stock template driver: it never sends `pit_request`, and a car that never pits scores zero.
