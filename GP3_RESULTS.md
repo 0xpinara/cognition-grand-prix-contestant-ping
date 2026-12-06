@@ -124,3 +124,15 @@ holdout evidence (12/12 + 24/24) carry over; G2CN solo laps are identical to A4C
 single ticks of 26–28 ms also occur for the constant policy), anonymous pinned verification passed for
 both. My 1D battery cannot model lateral evasion: at G2N/G1 pace the 3 m cut-in and inward drift are
 unavoidable there, while the 2D harness (which models evasion) shows G2N avoiding both and A4C hitting T4.
+
+## Final release (Dec 6, 02:50 PST) — see `GP3_FINAL.md`
+
+- **Primary** `ping-gp3-final` @ `a0d23736640095f181776d4cfb510d8be5789941`, **conservative fallback**
+  `ping-gp3-final-conservative` @ `c8cdfd23a056f7cd463224f06fe76b7df6049394`, weights
+  `piax0x/ping-gp2-weights` @ `2cc86791dd823feccd665ccbbd32368c1d5b5215`: G2N / G2CN driving bit-for-bit
+  (124/124 action-stream digests) + race-length latency hardening + standalone-phase pit guard.
+- Devin's hardened adaptive `120302bc`: 0/156 collisions and identical solo laps confirmed, but its
+  `pit_status == "not_required"` rule skips the mandatory stop in 3/15 pit sequences (zero-score risk);
+  not recommended. Its practice pit suppression was adopted in a safer allowlist form.
+- GP2 judged telemetry: the race was lost by one 51.7 ms reply (1.7 ms over); analysis in
+  `LATENCY_INVESTIGATION.md`.

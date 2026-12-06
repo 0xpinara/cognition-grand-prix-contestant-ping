@@ -42,7 +42,7 @@ def _run(job):
         cmd += ["--burners", "2"]
     if job["profile"] == "hostile":
         cmd += ["--hostile-every", "50"]
-    cmd += ["--races", str(job.get("races", 1))]
+    cmd += ["--races", str(job.get("races", 1)), "--period-ms", str(job.get("period_ms", 50.0))]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=3500)
     try:
         return {**job, **json.loads(p.stdout.strip().splitlines()[-1])}
@@ -61,9 +61,9 @@ def quarter_cpu(job: dict) -> dict:
 
 
 @app.local_entrypoint()
-def main(candidates: str, out: str, profiles: str = "base", ticks: int = 30000, races: int = 1):
-    jobs = [{"candidate": c, "profile": p, "ticks": ticks, "races": races} for p in profiles.split(",")
-            for c in candidates.split(",")]
+def main(candidates: str, out: str, profiles: str = "base", ticks: int = 30000, races: int = 1, period_ms: float = 50.0):
+    jobs = [{"candidate": c, "profile": p, "ticks": ticks, "races": races, "period_ms": period_ms}
+            for p in profiles.split(",") for c in candidates.split(",")]
     calls = [(quarter_cpu if j["profile"] == "quarter" else one_cpu).spawn(j) for j in jobs]
     rows = [c.get() for c in calls]
     Path(out).parent.mkdir(parents=True, exist_ok=True)
