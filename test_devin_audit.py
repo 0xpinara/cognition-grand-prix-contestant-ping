@@ -388,3 +388,31 @@ class TestGP3PredictiveRacecraftAndZeroBlas(unittest.TestCase):
         self.assertAlmostEqual(steer, float(np.clip((n[0] - m[0]) * 0.5, -0.4, 0.4)), places=10)
         self.assertAlmostEqual(speed, float(np.clip((n[1] + m[1]) * 0.5, 1.0, 5.4)), places=10)
 
+    def test_adaptive_pace_clear_air_vs_traffic_and_hysteresis(self):
+        policy = StubDriver((0.0, 5.0), config=SafetyConfig())
+        # Clear-air race uses G1 clear-air multiplier (5.0 * 1.3 = 6.5)
+        a_clear = policy.drive(obs([], speed=5.0, tick=1))
+        self.assertAlmostEqual(a_clear.target_speed_mps, 6.5, places=3)
+        # Fast-closing car 12m ahead triggers immediate traffic-safe envelope (blend -> 1.0)
+        policy.drive(obs([opp(12.0, 0.0, closing=2.0)], speed=5.0, tick=2))
+        self.assertEqual(policy._traffic_blend, 1.0)
+        # 1-tick radar dropout does NOT immediately jump back to clear-air pace (hysteresis hold)
+        a_hold = policy.drive(obs([], speed=5.0, tick=3))
+        self.assertAlmostEqual(a_hold.target_speed_mps, 6.0, places=3)
+        # After hold expires, blend smoothly ramps down toward 0.0
+        for t in range(4, 35):
+            policy.drive(obs([], speed=5.0, tick=t))
+        self.assertLess(policy._traffic_blend, 1.0)
+        self.assertGreater(policy._traffic_blend, 0.5)
+
+    def test_adaptive_pace_drops_for_worn_tyres_and_pit_merge(self):
+        policy = StubDriver((0.0, 5.0), config=SafetyConfig())
+        policy.drive(obs([], speed=5.0, tick=1,
+                         situation=sit(lap=5, window=False, served=True, grip=0.75)))
+        self.assertEqual(policy._traffic_blend, 1.0)
+        policy2 = StubDriver((0.0, 5.0), config=SafetyConfig())
+        policy2.drive(obs([], speed=5.0, tick=1,
+                          situation=sit(lap=2, window=True, served=False, pit_status="pit_exit")))
+        self.assertGreaterEqual(policy2._traffic_blend, 0.85)
+
+

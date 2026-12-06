@@ -41,10 +41,19 @@ MAX_SPEED_MPS = 6.8
 
 @dataclass(frozen=True)
 class SafetyConfig:
-    pace: float = 1.3                  # multiplier on the model's target speed in solo phases
-    race_pace: float = 1.2             # multiplier when observation.phase == "race" (traffic)
-    lateral_accel_mps2: float = 5.0    # cornering cap at full grip, from commanded curvature
-    max_brake_mps2: float = 3.2        # conservative braking decel at full grip for kinematic stopping
+    pace: float = 1.5                            # multiplier on the model's target speed in solo phases (G1)
+    race_pace: float = 1.3                       # clear-air race multiplier (G1)
+    race_traffic_pace: float = 1.2               # traffic-safe race multiplier (frozen e731366)
+    lateral_accel_mps2: float = 7.0              # solo cornering cap at full grip (G1)
+    race_lateral_accel_mps2: float = 6.0         # clear-air race cornering cap (G1)
+    race_traffic_lateral_accel_mps2: float = 5.0 # traffic-safe cornering cap (frozen e731366)
+    max_speed_mps: float = 8.0                   # solo top speed (G1)
+    race_max_speed_mps: float = 7.2              # clear-air race top speed (G1)
+    race_traffic_max_speed_mps: float = 6.8      # traffic-safe top speed
+    grip_vmax: bool = True                       # scale top speed by sqrt(grip) on worn tyres / low grip
+    traffic_hold_ticks: int = 25                 # 1.25 s hysteresis hold after hazard clears
+    traffic_release_rate: float = 0.035          # ~1.4 s smooth ramp back to clear-air pace
+    max_brake_mps2: float = 3.2                  # conservative braking decel at full grip for kinematic stopping
     steer_rate_rad: float = 0.15       # max steering change per control tick (20 Hz)
     headway_s: float = 0.6             # following time gap to a car in our path
     standstill_gap_m: float = 0.8      # bumper-to-bumper gap kept at zero speed
@@ -108,6 +117,8 @@ class Driver:
         self._overtake_side = 0
         self._overtake_ticks = 0
         self._opp_tracks: list[tuple[float, float, float, float]] = []
+        self._traffic_blend: float = 0.0
+        self._traffic_hold: int = 0
         self._last_tick = -1
 
     # ----------------------------------------------------------------- lifecycle
@@ -366,21 +377,127 @@ class Driver:
                     self._overtake_ticks = 0
 
         steer = float(np.clip(steer, steer_low, steer_high))
-
-        base_pace = cfg.race_pace if getattr(observation, "phase", "") == "race" else cfg.pace
-        pace = max(min(cfg.min_pace, base_pace), base_pace - cfg.strike_penalty * strikes)
-        speed = speed_target * pace * math.sqrt(min(1.0, grip)) * max(0.5, 1.0 - cfg.damage_slowdown * damage)
         eff_steer = max(abs(steer), abs(steer_target))
+        race = getattr(observation, "phase", "") == "race"
+        g = min(1.0, grip)
+
+        if race:
+            risk = self._hazard_risk(
+                observation, speed_now, eff_steer, grip, wear, damage, strikes, in_pit, pit_status,
+                road_visible=(base is not None))
+            if risk >= self._traffic_blend:
+                self._traffic_blend = risk
+            elif self._traffic_hold <= 0 and eff_steer < 0.18:
+                self._traffic_blend = max(risk, self._traffic_blend - cfg.traffic_release_rate)
+            if risk >= 0.35:
+                self._traffic_hold = cfg.traffic_hold_ticks
+            elif self._traffic_hold > 0:
+                self._traffic_hold -= 1
+            b = self._traffic_blend
+            clear_pace = cfg.race_pace
+            traf_pace = min(clear_pace, cfg.race_traffic_pace)
+            clear_alat = min(cfg.lateral_accel_mps2, cfg.race_lateral_accel_mps2)
+            traf_alat = min(clear_alat, cfg.race_traffic_lateral_accel_mps2)
+            clear_vmax = min(cfg.max_speed_mps, cfg.race_max_speed_mps)
+            traf_vmax = min(clear_vmax, cfg.race_traffic_max_speed_mps)
+            base_pace = clear_pace * (1.0 - b) + traf_pace * b
+            a_lat = clear_alat * (1.0 - b) + traf_alat * b
+            vmax = clear_vmax * (1.0 - b) + traf_vmax * b
+        else:
+            base_pace = cfg.pace
+            a_lat = cfg.lateral_accel_mps2
+            vmax = cfg.max_speed_mps
+
+        if cfg.grip_vmax:
+            vmax *= math.sqrt(g)
+        pace = max(min(cfg.min_pace, base_pace), base_pace - cfg.strike_penalty * strikes)
+        speed = speed_target * pace * math.sqrt(g) * max(0.5, 1.0 - cfg.damage_slowdown * damage)
         curvature = math.tan(min(MAX_STEER_RAD, eff_steer)) / WHEELBASE_M
-        speed = min(speed, math.sqrt(cfg.lateral_accel_mps2 * min(1.0, grip) / max(curvature, 1e-3)), limit)
+        speed = min(speed, math.sqrt(a_lat * g / max(curvature, 1e-3)), limit)
         if damage >= 0.7:
             speed = min(speed, 2.5)
 
         steer = float(np.clip(_finite(steer, 0.0), -MAX_STEER_RAD, MAX_STEER_RAD))
-        speed = float(np.clip(_finite(speed, 0.0), 0.0, MAX_SPEED_MPS))
+        speed = float(np.clip(_finite(speed, 0.0), 0.0, vmax))
         self._steer = steer
         pit, pit_compound = self._pit(observation, wear, compound)
         return Action(steer, speed, pit, pit_compound)
+
+    def _hazard_risk(self, observation: Observation, speed_now: float, eff_steer: float,
+                     grip: float, wear: float, damage: float, strikes: int,
+                     in_pit: bool, pit_status: str, road_visible: bool = True) -> float:
+        """Continuous hazard risk in [0, 1] blending clear-air race limits into traffic-safe limits."""
+        cfg = self.config
+        risk = 0.0
+        # Environmental / state hazards: degraded grip, worn tyres, damage, strikes, pit merge, visibility.
+        if not road_visible:
+            return 1.0
+        if grip < 0.88:
+            risk = max(risk, min(1.0, (0.88 - grip) / 0.10))
+        if wear > 0.60:
+            risk = max(risk, min(1.0, (wear - 0.60) / 0.20))
+        if damage >= 0.15 or strikes >= 2 or self._pass_side != 0 or self._overtake_side != 0:
+            risk = 1.0
+        if in_pit or pit_status in ("pit_entry", "pit_exit") or self._pit_compound is not None:
+            risk = max(risk, 0.85)
+        if risk >= 1.0:
+            return 1.0
+
+        try:
+            opponents = getattr(observation, "opponents", None) or ()
+        except Exception:
+            return 1.0
+
+        decel = max(1.0, cfg.max_brake_mps2 * min(1.0, grip))
+        stop_dist = (max(0.0, speed_now) ** 2) / (2.0 * decel)
+        track_by_idx = self._opp_tracks
+
+        for reading in opponents:
+            try:
+                if not getattr(reading, "valid", False):
+                    continue
+                lon = _finite(getattr(reading, "longitudinal_m", None), math.nan)
+                lat = _finite(getattr(reading, "lateral_m", None), math.nan)
+                if not (math.isfinite(lon) and math.isfinite(lat)):
+                    continue
+                track_gap = _finite(getattr(reading, "track_gap_m", None), math.nan)
+                if math.isfinite(track_gap) and abs(track_gap) > cfg.radar_range_m + 3.0:
+                    continue
+                closing = _finite(getattr(reading, "closing_speed_mps", 0.0), 0.0)
+                # Look up smoothed relative velocity from the matched track if available.
+                v_lon, v_lat = 0.0, 0.0
+                for tlon, tlat, tvlon, tvlat in track_by_idx:
+                    if (lon - tlon) ** 2 + (lat - tlat) ** 2 < 0.04:
+                        v_lon, v_lat = tvlon, tvlat
+                        break
+                closing_pos = max(0.0, closing, -v_lon)
+                inward_v = -math.copysign(v_lat, lat) if abs(lat) > 1e-3 else 0.0
+                dyn_horizon = max(5.5, speed_now * 1.05 + stop_dist + 0.65 * closing_pos)
+
+                if -0.5 <= lon <= dyn_horizon + 3.0:
+                    # Fast approach to slower traffic triggers full traffic-safe mode early.
+                    if closing_pos > 1.2 and abs(lat) < 1.6:
+                        return 1.0
+                    if lon <= dyn_horizon:
+                        p_lon = min(1.0, max(0.0, (dyn_horizon - lon) / max(3.0, dyn_horizon - 2.0)))
+                        if abs(lat) <= 1.2 or inward_v > 0.20:
+                            p_lat = 1.0
+                        elif abs(lat) < 2.6:
+                            p_lat = (2.6 - abs(lat)) / 1.4
+                        else:
+                            p_lat = 0.0
+                        r = p_lon * p_lat
+                        if eff_steer > 0.14 and abs(lat) < 2.2:
+                            r = max(r, 0.85)
+                        risk = max(risk, r)
+                elif -3.5 <= lon < -0.5 and abs(lat) < 1.5:
+                    if lon >= -1.2 or closing > 0.4 or v_lon > 0.4:
+                        risk = max(risk, 0.90)
+                if risk >= 1.0:
+                    return 1.0
+            except Exception:
+                return 1.0
+        return risk
 
     # ----------------------------------------------------------------- inputs
     @staticmethod
