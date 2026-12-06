@@ -6,8 +6,11 @@ The team lead submits in the garage; nothing here was submitted to the portal.
 
 | Role | Source repository | Source commit (branch) | Weights repository | Weights revision |
 | --- | --- | --- | --- | --- |
-| **Primary** | `https://github.com/0xpinara/cognition-grand-prix-contestant-ping` | `a0d23736640095f181776d4cfb510d8be5789941` (`ping-gp3-final`) | `https://huggingface.co/piax0x/ping-gp2-weights` | `2cc86791dd823feccd665ccbbd32368c1d5b5215` |
-| **Conservative fallback** | `https://github.com/0xpinara/cognition-grand-prix-contestant-ping` | `c8cdfd23a056f7cd463224f06fe76b7df6049394` (`ping-gp3-final-conservative`) | `https://huggingface.co/piax0x/ping-gp2-weights` | `2cc86791dd823feccd665ccbbd32368c1d5b5215` |
+| **Primary** | `https://github.com/0xpinara/cognition-grand-prix-contestant-ping` | `2ef7cae1ef7a798082aafcbcc1f68d82a6c6bc15` (`ping-gp3-final`) | `https://huggingface.co/piax0x/ping-gp2-weights` | `2cc86791dd823feccd665ccbbd32368c1d5b5215` |
+| **Conservative fallback** | `https://github.com/0xpinara/cognition-grand-prix-contestant-ping` | `e7b7c2178e1fb7dd83db9f82475d51a78e6b5bc9` (`ping-gp3-final-conservative`) | `https://huggingface.co/piax0x/ping-gp2-weights` | `2cc86791dd823feccd665ccbbd32368c1d5b5215` |
+
+Superseded the same morning (kept as ancestors, identical driving): `a0d23736` / `c8cdfd23`, which still
+imported `numpy.ma` inside the first race tick with a car alongside (see below).
 
 Checkpoint: `rookie.weights.npz`, SHA-256 `a30550b34e346cc39ab75f21d924b172100571290d3481775cbc263683791d5d`.
 
@@ -19,9 +22,10 @@ scenarios on the same CPU) plus race-length hardening and one pit-request guard:
 
 | Change | Evidence | Status |
 | --- | --- | --- |
+| **Pre-import `numpy.ma`; warm-up on a road-between-grass frame** | `np.median()` in `road_edges_near()` imports numpy.ma on first use — first reached in a race when a car is close alongside (evasion) or on a stopped-car pass: 6.2 ms on macOS, 17–25 ms on Modal Linux inside one tick; solo runs and the old warm-up never reach it. Now 0 modules imported in 30k timed race ticks; that tick 6.21 → 1.43 ms; regression test fails on unfixed G2N | **demonstrated — consistent with GP2's single 51.7 ms race reply** |
 | `choose_starting_tyre()` by prefix sums | identical choice in >1000 race_info cases; 80-lap race 72 ms → 0.6 ms | demonstrated |
 | Race-path warm-up in `load()` + full reset | actions identical with/without (unit test + 124/124 digests); organizers ask for warm-up with opponents visible | behaviour-neutral |
-| `gc.freeze()` at first tick and every 600 ticks | GC pauses stay bounded whatever the host allocates; 54k-step soak: 3 collections, 0.10 ms max | behaviour-neutral |
+| `gc.freeze()` at first tick and every 600 ticks | Linux 30k-step soak with a host that keeps per-tick objects (~1.2M heap blocks): G2N / G2CN / A4C each took one full collection of 12.3–15.3 ms (inside `drive()` for G2N / G2CN); the finals took no gen-1/gen-2 collection at all (gen-0 max 0.15–0.26 ms). Idle 54k-step soak: 3 collections, 0.10 ms max | demonstrated |
 | `np.errstate` + RuntimeWarning filter | no warning I/O inside a tick; no warnings observed in any run | precaution, neutral |
 | No pit request in documented standalone phases (`practice`, `preflight`, `official`, `qualifying`) | Devin's practice telemetry finding, made safe: `race` and any unknown phase keep always-one-stop | adopted (safer form of Devin's fix) |
 
@@ -39,6 +43,7 @@ scenarios on the same CPU) plus race-length hardening and one pit-request guard:
 | Practice pit-request suppression (`phase != "race"`) | sound, but an unknown race label would never pit | adopted as an allowlist |
 | `pit_status == "not_required"` → never request a stop | **misses the mandatory stop in 3/15 sequences** (not_required throughout; with contradictory metadata; with no race_info). A car that never pits scores zero | **rejected (critical)** |
 | `choose_starting_tyre()` | 71.5 ms for an 80-lap race_info (ABI check) | not fixed in 120302bc |
+| First `np.median()` imports numpy.ma inside a race tick | present: 7.5 ms (macOS) at the first close alongside car | not fixed in 120302bc |
 | Anonymous deployment, exact weights | VERIFIED (Silverstone 67.26 s, same weights SHA-256) | confirmed |
 
 Multiplayer progress of 120302bc is within ±0.7 % of G2N on every suite, so its adaptive controller (with
@@ -49,17 +54,20 @@ undocumented race `pit_status` vocabulary. Recommendation: G2N-based final pair.
 
 | Check | Primary `a0d23736` | Fallback `c8cdfd23` |
 | --- | --- | --- |
-| Unit tests (template modules needing the organizers' full simulator fail to import on every revision, incl. G2N) | 80 OK | 80 OK |
+| Unit tests (template modules needing the organizers' full simulator fail to import on every revision, incl. G2N) | 81 OK | 81 OK |
+| Modules imported during timed ticks (30k-tick scripted race, NaN radar) | 0 | 0 |
 | Static submission check | OK | OK |
 | ABI v1 conformance, fresh isolated interpreter, empty env (36 checks; nothing written to stdout/stderr) | 36/36 | 36/36 |
 | Pit compliance (15 sequences incl. not_required / required / contradictory / no race_info / flag lag / flicker) | 15/15 | 15/15 |
-| Bit-identical to preserved G2N / G2CN (same CPU) | 124/124 | 124/124 |
+| Bit-identical to preserved G2N / G2CN (same CPU, re-checked after every change) | 124/124 | 124/124 |
 | Multiplayer, 156 scenarios (incl. never-used seeds 8086, 65537) | 0 collisions, 0 excursions | 0 collisions, 0 excursions |
 | Devin original 12 / radar sign conventions | 12/12 / 0 of 30 | 12/12 / 0 of 30 |
 | Fresh circuits (5 never-used seeds) + Spa + Silverstone × 2 seeds × 2 starts × 2 lighting | 56/56 valid, 0 excursions | 56/56 valid, 0 excursions |
 | Mean lap: Spa / Silverstone | 78.08 s / 67.27 s | 123.16 s / 106.49 s |
 | Race-length soak, macOS, 54,000 steps = 2 races, NaN radar every 50 ticks | p99.9 6.66 ms, 0 > 50 ms, RSS flat 52.0 MB, 2 legal stops per race | (Linux below) |
-| Anonymous pinned verification | VERIFIED (67.26 s) | VERIFIED (106.04 s) |
+| Race-length soak, Linux (Modal), 30,000 real-time steps: idle / host-history / 0.25 vCPU + 2 burners | drive p50 ~1 ms; RSS flat; legal stops; replies > 25 ms were JSON-parsing or outside-worker stalls (descheduling), plus the one-off numpy.ma import (fixed); A4C and G2CN show the same stalls | same |
+| Race-length soak, Linux (Modal, non-preemptible), 54,000 steps = 2 races, idle / NaN radar / 0.25 vCPU + 2 burners | p99.9 3.0–5.1 ms, max 10.2–13.6 ms, **0 > 25 ms, 0 > 50 ms**, 3 GC collections ≤ 0.08 ms, RSS flat, 2 legal stops per race | p99.9 3.0–8.0 ms, max 9.3–18.7 ms, **0 > 25 ms**, RSS flat |
+| Anonymous pinned verification (new SHAs) | VERIFIED (67.26 s) | VERIFIED (106.04 s) |
 
 ## Residual risks
 

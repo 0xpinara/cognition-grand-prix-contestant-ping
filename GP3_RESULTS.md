@@ -127,8 +127,8 @@ unavoidable there, while the 2D harness (which models evasion) shows G2N avoidin
 
 ## Final release (Dec 6, 02:50 PST) — see `GP3_FINAL.md`
 
-- **Primary** `ping-gp3-final` @ `a0d23736640095f181776d4cfb510d8be5789941`, **conservative fallback**
-  `ping-gp3-final-conservative` @ `c8cdfd23a056f7cd463224f06fe76b7df6049394`, weights
+- **Primary** `ping-gp3-final` @ `2ef7cae1ef7a798082aafcbcc1f68d82a6c6bc15`, **conservative fallback**
+  `ping-gp3-final-conservative` @ `e7b7c2178e1fb7dd83db9f82475d51a78e6b5bc9`, weights
   `piax0x/ping-gp2-weights` @ `2cc86791dd823feccd665ccbbd32368c1d5b5215`: G2N / G2CN driving bit-for-bit
   (124/124 action-stream digests) + race-length latency hardening + standalone-phase pit guard.
 - Devin's hardened adaptive `120302bc`: 0/156 collisions and identical solo laps confirmed, but its

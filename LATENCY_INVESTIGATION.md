@@ -94,6 +94,14 @@ GP3 scenario suites with 1–4 radar cars, per-tick wall time, thread CPU time a
   default 10-lap race but 72 ms for 80 laps (`tools/abi_check.py`). If the runner times that call like
   an action, a long race would miss the deadline at the start.
 
+**Found afterwards — a module import inside a race tick.** `cv_planner.road_edges_near()` calls
+`np.median()`, which imports `numpy.ma`, `numpy.ma.core` and `numpy.ma.extras` on its first call. The
+drivers reach it only in a race: G2N-family on the first close alongside car (evasion), A4C on the first
+stopped-car pass. Measured in a scripted race replay: 6.2 ms on macOS (CPU-bound, 7x a normal tick),
+17–25 ms on Modal Linux, more with a cold page cache or uncompiled bytecode — a once-per-race stall that
+solo qualifying never shows. Fixed in the GP3 finals by importing `numpy.ma` at module import and warming
+`road_edges_near()` on a road-between-grass frame (0 modules imported in 30k timed ticks).
+
 **Qualifying** p50 ≈ 50 ms (11× the race median with identical code) and a ~251 ms ceiling in all three
 stages: the qualifying path was dominated by something other than the policy (the same driver answers in
 ~4.4 ms in the race). The Q1/Q3 DNFs coincide with hitting that ceiling. Question for the organizers.
