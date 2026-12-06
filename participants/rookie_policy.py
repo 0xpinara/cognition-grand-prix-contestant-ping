@@ -22,6 +22,11 @@ def camera_features(frame: np.ndarray, speed: float, occluders=()) -> tuple[np.n
     x, y = _centerline(frame, occluders=occluders)
     if not len(x):
         return None
+    return features_from_centerline(x, y, speed)
+
+
+def features_from_centerline(x: np.ndarray, y: np.ndarray, speed: float) -> tuple[np.ndarray, np.ndarray]:
+    """Rookie features from an already traced centre line (same arithmetic as camera_features)."""
     near = np.interp(_NEAR, x, y)
     ahead = np.interp(_AHEAD, x, y)
     slope = np.diff(ahead)
