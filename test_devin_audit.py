@@ -398,3 +398,23 @@ class GP3AdaptiveLimitsTest(unittest.TestCase):
         worn = StubDriver((0.0, 5.4)); worn.config = cfg
         low = worn.drive(obs([], speed=7.0, tick=10, situation=sit(lap=1, window=False, grip=0.64)))
         self.assertLessEqual(low.target_speed_mps, 7.0 * 0.8 + 1e-9)     # race phase 7.0 * sqrt(0.64)
+
+
+class G2TrafficAwareTest(unittest.TestCase):
+    def test_car_in_zone_blends_to_traffic_limits_and_decays_in_clear_air(self):
+        from participants.ping_driver import SafetyConfig
+        policy = StubDriver((0.0, 5.4))
+        policy.config = SafetyConfig()                                     # G2 defaults: clear air faster than traffic
+        far_side = obs([opp(8.0, 2.0)], speed=6.0, tick=10)          # in the zone but not in our path
+        a = policy.drive(far_side)
+        self.assertLessEqual(a.target_speed_mps, policy.config.traffic_max_speed_mps + 1e-9)
+        for t in range(11, 30):
+            b = policy.drive(obs([], speed=6.0, tick=t))
+        self.assertGreater(b.target_speed_mps, a.target_speed_mps)      # limits recover in clear air
+
+    def test_no_overtake_attempt_in_a_pack(self):
+        policy = StubDriver((0.0, 5.4))
+        pack = obs([opp(3.0, 0.0), opp(9.0, -0.6)], speed=3.0, tick=10)
+        for t in range(10, 30):
+            policy.drive(obs([opp(3.0, 0.0), opp(9.0, -0.6)], speed=3.0, tick=t))
+        self.assertEqual(policy._overtake_side, 0)

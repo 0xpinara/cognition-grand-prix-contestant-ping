@@ -77,6 +77,16 @@ class SafetyConfig:
     predictive_brake_mps2: float = 4.0
     steer_source: str = "rookie"         # "rookie" | "cnn" (CNN steering + Rookie speed) | "cnn_full"
     grip_vmax: bool = True               # scale the top speed by sqrt(grip) (worn tyres, low grip)
+    # Traffic-aware speed control: blend toward proven conservative limits when cars are near.
+    traffic_aware: bool = True
+    traffic_pace: float = 1.2
+    traffic_lateral_accel_mps2: float = 5.0
+    traffic_max_speed_mps: float = 6.8
+    traffic_zone_ahead_m: float = 15.0
+    traffic_zone_behind_m: float = 4.0
+    traffic_zone_lat_m: float = 2.5
+    traffic_decay: float = 0.975        # per tick (~2 s back to clear-air limits)
+    overtake_pack_guard: bool = True     # overtake only a single car with a 12 m clear lane
 
 
 def _finite(value, default: float) -> float:
@@ -144,6 +154,7 @@ class Driver:
         self._overtake_side = 0
         self._overtake_ticks = 0
         self._opp_tracks: list[tuple[float, float, float, float]] = []
+        self._traffic = 0.0
         self._last_tick = -1
         self._geometry = None
         self._jitter = 0.0
@@ -418,16 +429,24 @@ class Driver:
                     side = 1
                 elif room_right >= 0.36:
                     side = -1
-                if side != 0 and self._lane_clear(observation, side):
+                guard_ok = (not cfg.overtake_pack_guard
+                            or (self._cars_ahead(observation, 15.0) <= 1
+                                and self._lane_clear(observation, side, ahead_m=12.0)))
+                if side != 0 and guard_ok and self._lane_clear(observation, side):
                     self._overtake_side = side
                     self._overtake_ticks = 0
 
         steer = float(np.clip(steer, steer_low, steer_high))
 
+        tau = self._traffic_level(observation, in_pit) if cfg.traffic_aware else 0.0
         base_pace = cfg.race_pace if getattr(observation, "phase", "") == "race" else cfg.pace
+        if tau > 0.0 and cfg.traffic_pace < base_pace:
+            base_pace += tau * (cfg.traffic_pace - base_pace)
         pace = max(min(cfg.min_pace, base_pace), base_pace - cfg.strike_penalty * strikes)
         race = getattr(observation, "phase", "") == "race"
         vmax = cfg.race_max_speed_mps if race else cfg.max_speed_mps
+        if tau > 0.0 and cfg.traffic_max_speed_mps < vmax:
+            vmax += tau * (cfg.traffic_max_speed_mps - vmax)
         g = min(1.0, grip)
         if cfg.grip_vmax:
             vmax *= math.sqrt(g)
@@ -440,6 +459,8 @@ class Driver:
         eff_steer = max(abs(steer), abs(steer_target))
         curvature = math.tan(min(MAX_STEER_RAD, eff_steer)) / WHEELBASE_M
         a_lat = cfg.race_lateral_accel_mps2 if (race and cfg.race_lateral_accel_mps2 > 0) else cfg.lateral_accel_mps2
+        if tau > 0.0 and cfg.traffic_lateral_accel_mps2 < a_lat:
+            a_lat += tau * (cfg.traffic_lateral_accel_mps2 - a_lat)
         if cfg.adaptive_lat:
             self._jitter = 0.9 * self._jitter + 0.1 * abs(steer - self._steer)
             stability = 1.0 - min(0.15, max(0.0, 5.0 * (self._jitter - 0.03)))
@@ -482,7 +503,37 @@ class Driver:
         return min(1.2, max(0.35, grip))
 
     @staticmethod
-    def _lane_clear(observation: Observation, side: int) -> bool:
+    def _valid_cars(observation: Observation):
+        try:
+            opponents = getattr(observation, "opponents", None) or ()
+        except Exception:
+            return
+        for reading in opponents:
+            try:
+                if not getattr(reading, "valid", False):
+                    continue
+                lon = _finite(getattr(reading, "longitudinal_m", None), math.nan)
+                lat = _finite(getattr(reading, "lateral_m", None), math.nan)
+            except Exception:
+                continue
+            if math.isfinite(lon) and math.isfinite(lat):
+                yield lon, lat
+
+    def _cars_ahead(self, observation: Observation, ahead_m: float) -> int:
+        return sum(1 for lon, lat in self._valid_cars(observation) if 0.0 < lon <= ahead_m and abs(lat) < 2.5)
+
+    def _traffic_level(self, observation: Observation, in_pit: bool) -> float:
+        """1.0 with a car in the influence zone (or in the pit lane), decaying to 0.0 in clear air."""
+        cfg = self.config
+        near = in_pit or any(-cfg.traffic_zone_behind_m <= lon <= cfg.traffic_zone_ahead_m
+                             and abs(lat) <= cfg.traffic_zone_lat_m for lon, lat in self._valid_cars(observation))
+        self._traffic = 1.0 if near else self._traffic * cfg.traffic_decay
+        if self._traffic < 0.02:
+            self._traffic = 0.0
+        return self._traffic
+
+    @staticmethod
+    def _lane_clear(observation: Observation, side: int, ahead_m: float = 7.5) -> bool:
         try:
             opponents = getattr(observation, "opponents", None) or ()
         except Exception:
@@ -495,7 +546,7 @@ class Driver:
                 lat = _finite(getattr(reading, "lateral_m", None), math.nan)
                 if not (math.isfinite(lon) and math.isfinite(lat)):
                     continue
-                if -2.5 <= lon <= 7.5 and side * lat > 0.20 and abs(lat) < 1.35:
+                if -2.5 <= lon <= ahead_m and side * lat > 0.20 and abs(lat) < 1.35:
                     return False
             except Exception:
                 continue
