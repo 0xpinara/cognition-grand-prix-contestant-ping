@@ -188,6 +188,20 @@ def load_driver(entry_point: str, weights_dir: Path):
     return instance
 
 
+_TRACK_CACHE: dict[tuple[str, int], tuple] = {}
+
+
+def _get_track_camera(track_name: str, seed: int):
+    key = (track_name, seed)
+    if key not in _TRACK_CACHE:
+        assets = load_track_assets(track_name)
+        geo = TrackGeometry(*assets.centerline_widths.T)
+        texture, origin = pov.build_texture(geo.xs, geo.ys, geo.w_left, geo.w_right, seed=seed)
+        camera = pov.PovCamera(texture, origin, width=160, height=120, supersample=2)
+        _TRACK_CACHE[key] = (assets, geo, camera)
+    return _TRACK_CACHE[key]
+
+
 def run_scenario(
     name: str,
     driver_factory: Callable[[], object],
@@ -212,10 +226,7 @@ def run_scenario(
     seed: int = 0,
 ) -> dict:
     opponents = opponents or []
-    assets = load_track_assets(track_name)
-    geo = TrackGeometry(*assets.centerline_widths.T)
-    texture, origin = pov.build_texture(geo.xs, geo.ys, geo.w_left, geo.w_right, seed=seed)
-    camera = pov.PovCamera(texture, origin, width=160, height=120, supersample=2)
+    assets, geo, camera = _get_track_camera(track_name, seed)
 
     num_agents = 1 + len(opponents)
     poses = [geo.point_at(ego_s0, ego_lat0)]

@@ -88,21 +88,31 @@ def road_edges_near(frame: np.ndarray, calibration=()) -> tuple[float, float] | 
     return float(np.median(lows_out)), float(np.median(highs_out))
 
 
+@lru_cache(maxsize=4)
+def _ground_flat(height: int, width: int, hfov_deg=100, pitch_deg=8, camera_height=0.20,
+                 camera_forward=0.0) -> tuple[np.ndarray, np.ndarray]:
+    rows, cols, visible = _ground_pixels(height, width, hfov_deg, pitch_deg, camera_height, camera_forward)
+    return np.ascontiguousarray(rows[:, None] * width + cols, dtype=np.intp), visible
+
+
+_PADDED_BUF = np.zeros((len(_DISTANCES), len(_LATERAL) + 2), dtype=bool)
+
+
 def _centerline(frame: np.ndarray, calibration=(), occluders=()) -> tuple[np.ndarray, np.ndarray]:
     h, w = frame.shape[:2]
-    rows, cols, visible = _ground_pixels(h, w, *calibration)
+    flat_idx, visible = _ground_flat(h, w, *calibration)
     firsts, lasts = _ground_bounds(h, w, *calibration)
-    samples = frame[rows[:, None], cols].astype(np.int16)
+    samples = frame.reshape(-1, 3)[flat_idx]
     red = samples[:, :, 0]
     green = samples[:, :, 1]
     blue = samples[:, :, 2]
-    road = visible & (np.abs(red - green) <= 23) & (np.abs(blue - green) <= 26)
-    road &= (green >= 14) & (green <= 245)
+    # Unsigned absolute difference avoids allocating a 3-channel int16 copy every tick.
+    rg_diff = np.maximum(red, green) - np.minimum(red, green)
+    bg_diff = np.maximum(blue, green) - np.minimum(blue, green)
+    road = visible & (rg_diff <= 23) & (bg_diff <= 26) & (green >= 14) & (green <= 245)
 
-    n_strips, n_lat = road.shape
-    padded = np.empty((n_strips, n_lat + 2), dtype=bool)
-    padded[:, 0] = False
-    padded[:, -1] = False
+    n_strips = road.shape[0]
+    padded = _PADDED_BUF
     padded[:, 1:-1] = road
     transitions = padded[:, 1:] != padded[:, :-1]
 

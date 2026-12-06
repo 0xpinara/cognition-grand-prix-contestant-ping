@@ -44,12 +44,19 @@ def _basis(features: np.ndarray, center: np.ndarray, scale: np.ndarray) -> np.nd
 class Policy:
     def __init__(self, center: np.ndarray, scale: np.ndarray, weights: np.ndarray) -> None:
         self.center, self.scale, self.weights = center, scale, weights
+        self._w0 = np.ascontiguousarray(weights[:, 0], dtype=np.float64)
+        self._w1 = np.ascontiguousarray(weights[:, 1], dtype=np.float64)
 
     def predict(self, features: np.ndarray, reflected: np.ndarray) -> tuple[float, float]:
-        normal = _basis(features, self.center, self.scale) @ self.weights
-        mirror = _basis(reflected, self.center, self.scale) @ self.weights
-        steering = (normal[0] - mirror[0]) * 0.5
-        speed = (normal[1] + mirror[1]) * 0.5
+        # Elementwise sum avoids OpenBLAS dgemv thread-pool stalls on contended multi-worker hosts.
+        b_norm = _basis(features, self.center, self.scale)
+        b_mirr = _basis(reflected, self.center, self.scale)
+        n0 = float((b_norm * self._w0).sum())
+        n1 = float((b_norm * self._w1).sum())
+        m0 = float((b_mirr * self._w0).sum())
+        m1 = float((b_mirr * self._w1).sum())
+        steering = (n0 - m0) * 0.5
+        speed = (n1 + m1) * 0.5
         return (
             float(np.clip(steering, -0.4, 0.4)),
             float(np.clip(speed, _MIN_VISIBLE_ROAD_SPEED, 5.4)),

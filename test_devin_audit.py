@@ -346,3 +346,45 @@ class A4GuaranteesTest(unittest.TestCase):
         n = StubDriver((0.0, 4.0)).config.stuck_ticks
         for status in ("pit_lane", "in_box", "servicing", "pit_entry", "pit_exit"):
             self.assertEqual(self._steer_after(8 * n, status), 0.0, status)
+
+
+class TestGP3PredictiveRacecraftAndZeroBlas(unittest.TestCase):
+    """GP3 predictive collision avoidance, inward-drift evasion, rear lane-hold, and zero-BLAS predict."""
+
+    def test_predictive_cut_in_brakes_before_corridor_entry(self):
+        policy = StubDriver((0.0, 4.5))
+        # Opponent 3.0m ahead moving rapidly inward from lat=0.80 -> 0.65 (v_lat = -1.5 m/s over 2 ticks)
+        policy.drive(obs([opp(3.1, 0.80, closing=1.5)], speed=4.2, tick=10))
+        a2 = policy.drive(obs([opp(3.0, 0.70, closing=1.5)], speed=4.2, tick=11))
+        a3 = policy.drive(obs([opp(2.9, 0.60, closing=1.5)], speed=4.2, tick=12))
+        self.assertLess(a3.target_speed_mps, 3.6)
+
+    def test_inward_drift_alongside_evades_away_from_opponent(self):
+        policy = StubDriver((0.0, 4.0))
+        # Opponent alongside on left (lat > 0) drifting inward toward ego
+        policy.drive(obs([opp(0.2, 0.56)], speed=3.5, tick=10))
+        policy.drive(obs([opp(0.2, 0.49)], speed=3.5, tick=11))
+        act = policy.drive(obs([opp(0.2, 0.42)], speed=3.5, tick=12))
+        self.assertLess(act.steering_rad, -0.02)
+
+    def test_rear_faster_approacher_clamps_lane_change_toward_attacker(self):
+        policy = StubDriver((0.20, 4.0))
+        # Faster opponent approaching on left rear (lat > 0, lon < -half_length)
+        policy.drive(obs([opp(-1.8, 0.65, closing=1.5)], speed=3.0, tick=10))
+        act = policy.drive(obs([opp(-1.6, 0.65, closing=1.5)], speed=3.0, tick=11))
+        self.assertLessEqual(act.steering_rad, 0.05)
+
+    def test_zero_blas_predict_matches_matmul(self):
+        from participants.rookie_policy import Policy, _basis
+        rng = np.random.default_rng(7)
+        center = rng.normal(size=27)
+        scale = rng.uniform(0.5, 2.0, size=27)
+        weights = rng.normal(size=(379, 2))
+        pol = Policy(center, scale, weights)
+        f, r = rng.normal(size=27), rng.normal(size=27)
+        steer, speed = pol.predict(f, r)
+        n = _basis(f, center, scale) @ weights
+        m = _basis(r, center, scale) @ weights
+        self.assertAlmostEqual(steer, float(np.clip((n[0] - m[0]) * 0.5, -0.4, 0.4)), places=10)
+        self.assertAlmostEqual(speed, float(np.clip((n[1] + m[1]) * 0.5, 1.0, 5.4)), places=10)
+

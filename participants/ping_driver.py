@@ -105,6 +105,9 @@ class Driver:
         self._held = 0
         self._pass_side = 0
         self._pass_ticks = 0
+        self._overtake_side = 0
+        self._overtake_ticks = 0
+        self._opp_tracks: list[tuple[float, float, float, float]] = []
         self._last_tick = -1
 
     # ----------------------------------------------------------------- lifecycle
@@ -210,9 +213,12 @@ class Driver:
     def _drive(self, observation: Observation) -> Action:
         cfg = self.config
         tick = getattr(observation, "tick", None)
+        dt = 0.05
         if isinstance(tick, int):
             if tick == 0 and self._last_tick > 0:
                 self._reset_state()
+            elif self._last_tick >= 0 and tick > self._last_tick:
+                dt = min(0.25, max(0.02, 0.05 * (tick - self._last_tick)))
             self._last_tick = tick
 
         speed_now = max(0.0, _finite(observation.speed_mps, 0.0))
@@ -235,7 +241,22 @@ class Driver:
         except Exception:
             grip = 0.85
 
-        limit, steer_low, steer_high, blocker = self._radar(observation, speed_now, steer, grip=grip)
+        edges_cache: list = []
+
+        def get_edges():
+            if not edges_cache:
+                try:
+                    edges_cache.append(road_edges_near(observation.frame))
+                except Exception:
+                    edges_cache.append(None)
+            return edges_cache[0]
+
+        limit, steer_low, steer_high, blocker = self._radar(
+            observation, speed_now, steer, grip=grip, dt=dt, get_edges=get_edges, update_tracks=True)
+
+        # Emergency-braking steering stability: damp sudden steering reversals under hard braking.
+        if limit < 0.55 * speed_now and speed_now > 2.5 and self._pass_side == 0:
+            steer = float(np.clip(steer, self._steer - 0.09, self._steer + 0.09))
 
         situation = getattr(observation, "situation", None)
         pit_status = str(getattr(situation, "pit_status", "none") or "none").lower()
@@ -299,6 +320,51 @@ class Driver:
                 self._pass_ticks = 0
         else:
             self._held = 0
+
+        # Track-boundary-aware active overtaking of slower cars on straight sections.
+        if self._pass_side or in_pit or grip < 0.78 or damage >= 0.3 or strikes >= 3:
+            self._overtake_side = 0
+            self._overtake_ticks = 0
+        elif self._overtake_side:
+            self._overtake_ticks += 1
+            if (blocker is None and self._overtake_ticks > 20) or abs(steer_target) > 0.24 \
+                    or self._overtake_ticks > 160:
+                self._overtake_side = 0
+                self._overtake_ticks = 0
+            else:
+                edges = get_edges()
+                edge_margin = (edges[1] if self._overtake_side > 0 else -edges[0]) if edges is not None else 1.0
+                if blocker is not None:
+                    lat_sep = -self._overtake_side * blocker[1]
+                    if lat_sep < 0.62 and edge_margin > 0.28:
+                        bias = self._overtake_side * min(0.24, max(0.10, 0.45 * (0.62 - lat_sep)))
+                        # Override centerline-return pull while still moving into the open lane.
+                        if self._overtake_side * steer < abs(bias):
+                            steer = bias
+                    # Once laterally offset past the blocker, re-evaluate radar with narrow corridor.
+                    if lat_sep > CAR_WIDTH_M + 0.12:
+                        limit, steer_low, steer_high, _ = self._radar(
+                            observation, speed_now, steer, grip=grip, narrow=True,
+                            dt=dt, get_edges=get_edges, update_tracks=False)
+                elif edge_margin > 0.28:
+                    # Passing alongside/ahead: hold slight offset until clear.
+                    steer = float(np.clip(steer + self._overtake_side * 0.04, -MAX_STEER_RAD, MAX_STEER_RAD))
+        elif (blocker is not None and 0.8 <= blocker[0] <= 6.0 and speed_now > 1.0
+              and speed_target > speed_now + 0.4 and abs(steer_target) < 0.16):
+            edges = get_edges()
+            if edges is not None:
+                blat = blocker[1]
+                room_left = edges[1] - (blat + CAR_WIDTH_M + 0.18)
+                room_right = (blat - CAR_WIDTH_M - 0.18) - edges[0]
+                side = 0
+                if room_left >= 0.36 and room_left >= room_right:
+                    side = 1
+                elif room_right >= 0.36:
+                    side = -1
+                if side != 0 and self._lane_clear(observation, side):
+                    self._overtake_side = side
+                    self._overtake_ticks = 0
+
         steer = float(np.clip(steer, steer_low, steer_high))
 
         base_pace = cfg.race_pace if getattr(observation, "phase", "") == "race" else cfg.pace
@@ -338,8 +404,47 @@ class Driver:
             grip = _grip_at_wear(DEFAULT_COMPOUND_SPECS[compound], wear)
         return min(1.2, max(0.35, grip))
 
+    @staticmethod
+    def _lane_clear(observation: Observation, side: int) -> bool:
+        try:
+            opponents = getattr(observation, "opponents", None) or ()
+        except Exception:
+            return False
+        for reading in opponents:
+            try:
+                if not getattr(reading, "valid", False):
+                    continue
+                lon = _finite(getattr(reading, "longitudinal_m", None), math.nan)
+                lat = _finite(getattr(reading, "lateral_m", None), math.nan)
+                if not (math.isfinite(lon) and math.isfinite(lat)):
+                    continue
+                if -2.5 <= lon <= 7.5 and side * lat > 0.20 and abs(lat) < 1.35:
+                    return False
+            except Exception:
+                continue
+        return True
+
+    def _match_track(self, lon: float, lat: float, prev_tracks: list[tuple[float, float, float, float]],
+                     used: set[int], dt: float) -> tuple[float, float]:
+        best_i, best_d2 = -1, 0.85 * 0.85
+        for i, (plon, plat, _, _) in enumerate(prev_tracks):
+            if i in used:
+                continue
+            d2 = (lon - plon) ** 2 + (lat - plat) ** 2
+            if d2 < best_d2:
+                best_d2 = d2
+                best_i = i
+        if best_i < 0:
+            return 0.0, 0.0
+        used.add(best_i)
+        plon, plat, pvlon, pvlat = prev_tracks[best_i]
+        raw_vlon = max(-10.0, min(10.0, (lon - plon) / dt))
+        raw_vlat = max(-4.0, min(4.0, (lat - plat) / dt))
+        return 0.55 * raw_vlon + 0.45 * pvlon, 0.55 * raw_vlat + 0.45 * pvlat
+
     def _radar(self, observation: Observation, speed: float, steer: float,
-               grip: float = 1.0, narrow: bool = False):
+               grip: float = 1.0, narrow: bool = False, dt: float = 0.05,
+               get_edges=None, update_tracks: bool = False):
         """Return (speed limit, min steer, max steer, nearest in-path car as (gap_m, lateral_m))."""
         cfg = self.config
         limit, low, high, blocker = math.inf, -MAX_STEER_RAD, MAX_STEER_RAD, None
@@ -348,7 +453,13 @@ class Driver:
         try:
             opponents = getattr(observation, "opponents", None) or ()
         except Exception:
+            if update_tracks:
+                self._opp_tracks = []
             return limit, low, high, blocker
+
+        prev_tracks = self._opp_tracks
+        used_tracks: set[int] = set()
+        next_tracks: list[tuple[float, float, float, float]] = []
 
         for reading in opponents:
             try:
@@ -367,44 +478,93 @@ class Driver:
             except Exception:
                 continue
 
+            v_lon, v_lat = self._match_track(lon, lat, prev_tracks, used_tracks, dt)
+            next_tracks.append((lon, lat, v_lon, v_lat))
+
             if lon > 0.0 and lon < cfg.radar_range_m:            # ahead (including close overlap): keep safe gap
                 on_same_segment = abs(track_gap) <= 1e-6 or abs(track_gap) <= cfg.radar_range_m
                 if on_same_segment:
                     if narrow or lon <= half_length:
-                        in_path = abs(lat) < half_width + 0.08
+                        corridor = half_width + 0.08
+                        in_path = abs(lat) < corridor
                     else:
                         lon_proj = min(lon, 3.5)
                         path = float(np.clip(0.5 * curvature * lon_proj * lon_proj, -1.5, 1.5))
                         corridor = half_width + cfg.corridor_margin_m + 0.04 * min(lon, 6.0)
                         in_path = abs(lat - path) < corridor or abs(lat) < half_width + cfg.corridor_margin_m
+
+                    # Predictive cut-in detection: car outside corridor moving inward rapidly.
+                    eff_gap = max(0.0, lon - half_length)
+                    if not in_path and not narrow and lon < 6.5 and abs(lat) < 1.8:
+                        inward_v = -math.copysign(v_lat, lat) if abs(lat) > 1e-3 else 0.0
+                        if inward_v > 0.25:
+                            t_enter = (abs(lat) - corridor) / inward_v
+                            if 0.0 <= t_enter <= 0.75:
+                                v_rel_lon = min(v_lon, -closing) if closing > 0 else v_lon
+                                lon_at_entry = lon + min(0.0, v_rel_lon) * t_enter
+                                if lon_at_entry < max(4.2, speed * 0.85):
+                                    in_path = True
+                                    eff_gap = max(0.0, lon_at_entry - half_length)
+
                     if in_path:
-                        gap = max(0.0, lon - half_length)
-                        if blocker is None or gap < blocker[0]:
-                            blocker = (gap, lat)
-                        if gap <= 1e-6:
+                        if blocker is None or eff_gap < blocker[0]:
+                            blocker = (eff_gap, lat)
+                        if eff_gap <= 1e-6:
                             limit = 0.0
                         else:
-                            v_headway = max(0.0, (gap - cfg.standstill_gap_m) / cfg.headway_s)
-                            d_avail = max(0.0, gap - cfg.standstill_gap_m - 0.05 * speed)
+                            v_headway = max(0.0, (eff_gap - cfg.standstill_gap_m) / cfg.headway_s)
+                            d_avail = max(0.0, eff_gap - cfg.standstill_gap_m - 0.05 * speed)
                             v_stop = math.sqrt(2.0 * a_brake * d_avail)
                             limit = min(limit, v_headway, v_stop)
                             if closing > 0:
                                 lead = max(0.0, speed - closing)
                                 desired = cfg.standstill_gap_m + cfg.headway_s * lead
-                                v_follow = max(0.0, lead + cfg.follow_gain * (gap - desired))
+                                v_follow = max(0.0, lead + cfg.follow_gain * (eff_gap - desired))
                                 v_kin = math.sqrt(lead * lead + 2.0 * a_brake * d_avail)
                                 limit = min(limit, v_follow, v_kin)
 
-            if abs(lon) <= half_length + 0.3 and 0.05 < abs(lat) < half_width + 1.0:    # alongside: no squeeze
+            # Alongside & front-quarter overlap: predictive inward-drift evasion + no squeeze.
+            if -(half_length + 0.3) <= lon <= half_length + 0.35 and (half_width - 0.05) < abs(lat) < half_width + 1.0:
                 clearance = abs(lat) - half_width
-                allowed = MAX_STEER_RAD * min(1.0, max(0.0, (clearance - cfg.alongside_clearance_m) / 0.5))
-                toward = steer > allowed if lat > 0 else steer < -allowed
-                if lat > 0:
-                    high = min(high, allowed)
+                inward_v = max(0.0, -math.copysign(v_lat, lat))
+                eff_clearance = clearance - 0.45 * inward_v
+                if eff_clearance >= cfg.alongside_clearance_m or (inward_v <= 0.10 and clearance >= 0.16):
+                    allowed = MAX_STEER_RAD * min(1.0, max(0.0, (eff_clearance - cfg.alongside_clearance_m) / 0.5))
+                    toward = steer > allowed if lat > 0 else steer < -allowed
+                    if lat > 0:
+                        high = min(high, allowed)
+                    else:
+                        low = max(low, -allowed)
+                    if toward:
+                        limit = min(limit, cfg.alongside_slowdown * max(speed, 1.0))
                 else:
-                    low = max(low, -allowed)
-                if toward:
-                    limit = min(limit, cfg.alongside_slowdown * max(speed, 1.0))
+                    # Active evasion away from an encroaching car, bounded by visible track edge.
+                    evade = min(0.24, (cfg.alongside_clearance_m - eff_clearance) * 0.70)
+                    edges = get_edges() if get_edges is not None else None
+                    if edges is not None:
+                        opp_margin = -edges[0] if lat > 0 else edges[1]
+                        if opp_margin < 0.28:
+                            evade = 0.0
+                    if lat > 0:
+                        high = min(high, -evade)
+                    else:
+                        low = max(low, evade)
+                    if lon > -0.25:
+                        limit = min(limit, max(0.8, speed * 0.70))
+
+            # Faster car approaching from behind on one side: hold lane (do not weave into it).
+            if -3.5 <= lon < -half_length and (closing > 0.6 or v_lon > 0.6) and 0.25 < abs(lat) < 1.1:
+                if lat > 0:
+                    high = min(high, 0.04)
+                else:
+                    low = max(low, -0.04)
+
+        if low > high:
+            mid = 0.5 * (low + high)
+            low = high = mid
+            limit = min(limit, max(0.8, speed * 0.65))
+        if update_tracks:
+            self._opp_tracks = next_tracks
         return limit, low, high, blocker
 
     def _pit(self, observation: Observation, wear: float, compound: str) -> tuple[bool, str | None]:
