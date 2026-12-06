@@ -15,8 +15,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-weights = Path(sys.argv[1]).resolve()
+_args = sys.argv[1:]
+ROOT = Path(_args[_args.index("--root") + 1]).resolve() if "--root" in _args else Path(__file__).resolve().parents[1]
+weights = Path(next(a for i, a in enumerate(_args) if a != "--root" and (i == 0 or _args[i - 1] != "--root"))).resolve()
 problems, notes = [], []
 
 files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()

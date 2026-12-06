@@ -23,7 +23,9 @@ from simulation.grand_prix.policy import Action, Observation
 
 from .cv_planner import road_edges_near
 from .pretrained_policy import _limit_blas_threads
-from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT, Policy as RookiePolicy, camera_features
+from .cv_planner import _centerline
+from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT, Policy as RookiePolicy, camera_features, \
+    features_from_centerline
 from .track_model import load_track_policy
 from .tyre_strategy import (
     COMPOUNDS, DEFAULT_COMPOUND_SPECS, _grip_at_wear, choose_pit_compound,
@@ -62,6 +64,18 @@ class SafetyConfig:
     pass_creep_mps: float = 0.4
     pass_clearance_m: float = 0.8      # lateral offset of the blocking car we steer towards
     pass_timeout_ticks: int = 240
+    # GP3 performance options; the defaults reproduce candidate A4 exactly.
+    max_speed_mps: float = 6.8           # top speed in solo phases (practice/qualifying)
+    race_max_speed_mps: float = 6.8      # top speed when observation.phase == "race"
+    race_lateral_accel_mps2: float = 0.0 # 0: same as lateral_accel_mps2
+    adaptive_lat: bool = False           # scale the cornering cap by steering stability and visibility
+    boost: bool = False                  # raise speed toward a visible-geometry plan when the road is clear
+    boost_lat_mps2: float = 6.0
+    boost_brake_mps2: float = 4.5
+    predictive: bool = False             # extra cap from multi-horizon curvature of the traced road
+    predictive_lat_mps2: float = 6.0
+    predictive_brake_mps2: float = 4.0
+    steer_source: str = "rookie"         # "rookie" | "cnn" (CNN steering + Rookie speed) | "cnn_full"
 
 
 def _finite(value, default: float) -> float:
@@ -70,6 +84,26 @@ def _finite(value, default: float) -> float:
     except (TypeError, ValueError):
         return default
     return number if math.isfinite(number) else default
+
+
+def visible_plan(x: np.ndarray, y: np.ndarray, speed: float, a_lat: float, brake: float, vmax: float,
+                 end_speed: float | None) -> float:
+    """Speed allowed now so every traced point (2 m curvature spacing) can be taken within a_lat after
+    braking at `brake`; `end_speed` (if not None) also constrains the last visible point."""
+    if len(x) < 9:
+        return vmax if end_speed is None else min(vmax, end_speed)
+    xs, ys = x[::8], y[::8]
+    dx, dy = np.diff(xs), np.diff(ys)
+    seg = np.hypot(dx, dy)
+    if len(seg) < 2:
+        return vmax if end_speed is None else min(vmax, end_speed)
+    curvature = np.abs(np.diff(np.arctan2(dy, dx))) / np.maximum((seg[:-1] + seg[1:]) / 2, 1e-6)
+    limits = np.sqrt(a_lat / np.maximum(curvature, 1e-4))
+    distance = xs[1:-1]
+    if end_speed is not None:
+        limits, distance = np.r_[limits, end_speed], np.r_[distance, x[-1]]
+    available = np.maximum(0.0, distance - max(0.0, speed) * 0.15 - 0.5)
+    return float(min(vmax, np.min(np.sqrt(limits ** 2 + 2.0 * brake * available))))
 
 
 def plan_pit_lap(race_info: dict) -> int:
@@ -92,6 +126,7 @@ class Driver:
         self.config = config or SafetyConfig()
         self._rookie: RookiePolicy | None = None
         self._track = None
+        self._cnn = None
         self.race_info: dict = {}
         self._pit_lap: int | None = None
         self._reset_state()
@@ -106,6 +141,8 @@ class Driver:
         self._pass_side = 0
         self._pass_ticks = 0
         self._last_tick = -1
+        self._geometry = None
+        self._jitter = 0.0
 
     # ----------------------------------------------------------------- lifecycle
     def load(self, weights_dir: Path | None) -> None:
@@ -121,6 +158,11 @@ class Driver:
             self._rookie, self._track = RookiePolicy.load(rookie), None
         else:
             self._rookie, self._track = None, load_track_policy(track)
+        if self.config.steer_source != "rookie":
+            from .challenger_policy import CHECKPOINT_NAME as CNN_CHECKPOINT, load_challenger_policy
+            if not (weights_dir / CNN_CHECKPOINT).is_file():
+                raise FileNotFoundError(f"steer_source={self.config.steer_source!r} needs {CNN_CHECKPOINT} in {weights_dir}")
+            self._cnn = load_challenger_policy(weights_dir / CNN_CHECKPOINT)
         self._warm_up()
         gc.collect()                                         # keep collector pauses out of control ticks
         gc.freeze()
@@ -166,12 +208,26 @@ class Driver:
 
     def _model(self, observation: Observation) -> tuple[float, float] | None:
         speed = _finite(observation.speed_mps, 0.0)
+        cfg = self.config
+        self._geometry = None
         if self._rookie is not None:
             occluders = self._occluders(observation)
-            features = camera_features(observation.frame, speed, occluders=occluders)
-            if features is None:
-                return None
-            return self._rookie.predict(*features)
+            if not (cfg.boost or cfg.predictive or cfg.adaptive_lat or self._cnn is not None):
+                features = camera_features(observation.frame, speed, occluders=occluders)
+                if features is None:
+                    return None
+                return self._rookie.predict(*features)
+            x, y = _centerline(observation.frame, occluders=occluders)
+            rookie = None
+            if len(x):
+                self._geometry = (x, y)
+                rookie = self._rookie.predict(*features_from_centerline(x, y, speed))
+            if self._cnn is None:
+                return rookie
+            cnn_steer, cnn_speed = self._cnn.predict(observation.frame, speed)
+            if cfg.steer_source == "cnn_full" or rookie is None:
+                return cnn_steer, cnn_speed
+            return cnn_steer, rookie[1]                      # CNN perception steers, Rookie sets the speed
         if self._track is not None:
             return self._track.act(observation.frame)
         raise RuntimeError("Driver.load(weights_dir) must be called before drive()")
@@ -303,15 +359,33 @@ class Driver:
 
         base_pace = cfg.race_pace if getattr(observation, "phase", "") == "race" else cfg.pace
         pace = max(min(cfg.min_pace, base_pace), base_pace - cfg.strike_penalty * strikes)
-        speed = speed_target * pace * math.sqrt(min(1.0, grip)) * max(0.5, 1.0 - cfg.damage_slowdown * damage)
+        race = getattr(observation, "phase", "") == "race"
+        vmax = cfg.race_max_speed_mps if race else cfg.max_speed_mps
+        g = min(1.0, grip)
+        paced = speed_target * pace
+        geometry = self._geometry
+        if cfg.boost and geometry is not None and geometry[0][-1] >= 9.9:
+            paced = max(paced, visible_plan(*geometry, speed_now, cfg.boost_lat_mps2 * g,
+                                            cfg.boost_brake_mps2 * g, vmax, vmax))
+        speed = paced * math.sqrt(g) * max(0.5, 1.0 - cfg.damage_slowdown * damage)
         eff_steer = max(abs(steer), abs(steer_target))
         curvature = math.tan(min(MAX_STEER_RAD, eff_steer)) / WHEELBASE_M
-        speed = min(speed, math.sqrt(cfg.lateral_accel_mps2 * min(1.0, grip) / max(curvature, 1e-3)), limit)
+        a_lat = cfg.race_lateral_accel_mps2 if (race and cfg.race_lateral_accel_mps2 > 0) else cfg.lateral_accel_mps2
+        if cfg.adaptive_lat:
+            self._jitter = 0.9 * self._jitter + 0.1 * abs(steer - self._steer)
+            stability = 1.0 - min(0.15, max(0.0, 5.0 * (self._jitter - 0.03)))
+            visible = geometry[0][-1] if geometry is not None else 0.0
+            visibility = 1.0 if visible >= 3.0 else 0.9 if visible >= 2.0 else 0.8
+            a_lat *= stability * visibility
+        speed = min(speed, math.sqrt(a_lat * g / max(curvature, 1e-3)), limit)
+        if cfg.predictive and geometry is not None:
+            speed = min(speed, visible_plan(*geometry, speed_now, cfg.predictive_lat_mps2 * g,
+                                            cfg.predictive_brake_mps2 * g, vmax, None))
         if damage >= 0.7:
             speed = min(speed, 2.5)
 
         steer = float(np.clip(_finite(steer, 0.0), -MAX_STEER_RAD, MAX_STEER_RAD))
-        speed = float(np.clip(_finite(speed, 0.0), 0.0, MAX_SPEED_MPS))
+        speed = float(np.clip(_finite(speed, 0.0), 0.0, vmax))
         self._steer = steer
         pit, pit_compound = self._pit(observation, wear, compound)
         return Action(steer, speed, pit, pit_compound)
