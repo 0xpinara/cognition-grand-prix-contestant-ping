@@ -13,6 +13,7 @@ left, the same sign as positive (left) steering.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import gc
 import math
 from pathlib import Path
 
@@ -117,6 +118,8 @@ class Driver:
         else:
             self._rookie, self._track = None, load_track_policy(track)
         self._warm_up()
+        gc.collect()                                         # keep collector pauses out of control ticks
+        gc.freeze()
 
     def _warm_up(self) -> None:
         frame = np.full((240, 320, 3), 96, dtype=np.uint8)   # grey road fills the lower image

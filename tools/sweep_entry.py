@@ -10,4 +10,5 @@ def _variant(pace: float):
     return Variant
 
 
-Pace085, Pace090, Pace100, Pace110, Pace120 = (_variant(p) for p in (0.85, 0.90, 1.00, 1.10, 1.20))
+Pace085, Pace090, Pace100, Pace110, Pace120, Pace130, Pace140, Pace150 = (
+    _variant(p) for p in (0.85, 0.90, 1.00, 1.10, 1.20, 1.30, 1.40, 1.50))
