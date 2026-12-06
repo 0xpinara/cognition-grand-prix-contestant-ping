@@ -18,6 +18,7 @@ CANDIDATE_TREES = {
     "G2": BASE / "g2", "G2C": BASE / "g2-conservative", "G2b": BASE / "g2b",
     "G2noot": BASE / "g2-noot", "G2strict": BASE / "g2-strict", "G2s30": BASE / "g2-strict30", "G2CN": BASE / "g2c-noot", "AD": BASE / "exp" / "tree-AD", "AD2": BASE / "exp" / "tree-AD2", "G2NF": BASE / "g2nh", "G2CNF": BASE / "g2cnh",
     "GP4": BASE / "gp4", "D4": BASE / "exp" / "tree-D4",
+    "G4P": BASE / "gp4-primary", "G4H": BASE / "gp4-hidden", "G4C": BASE / "gp4-conservative",
 }
 # Devin's harness as of devin/gp4-racecraft 145e0f2 (adds held-command missed actions and pit_status to
 # devin_multicar; gp3_racecraft_bench identical to e731366) plus its GP4 Zandvoort suites.

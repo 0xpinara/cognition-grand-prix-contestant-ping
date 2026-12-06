@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT.parent
 IGNORE = [".git", "**/__pycache__", "**/*.pyc"]
 TREES = {"AD2": BASE / "exp" / "tree-AD2", "G2N": BASE / "g2-noot", "G2CN": BASE / "g2c-noot",
-         "G2NF": BASE / "g2nh", "G2CNF": BASE / "g2cnh", "A4C": BASE / "a4-conservative"}
+         "G2NF": BASE / "g2nh", "G2CNF": BASE / "g2cnh", "A4C": BASE / "a4-conservative",
+         "G4P": BASE / "gp4-primary", "G4H": BASE / "gp4-hidden", "G4C": BASE / "gp4-conservative"}
 image = (modal.Image.debian_slim(python_version="3.12")
          .add_local_dir(BASE / "cognition-grand-prix-sim", "/root/sim", copy=True, ignore=IGNORE)
          .run_commands("pip install --no-cache-dir /root/sim")
@@ -27,21 +28,22 @@ image = (modal.Image.debian_slim(python_version="3.12")
 for name, tree in TREES.items():
     image = image.add_local_dir(tree / "participants", f"/root/trees/{name}/participants", ignore=IGNORE)
     image = image.add_local_file(tree / "driver.py", f"/root/trees/{name}/driver.py")
-app = modal.App("ping-gp3-tree-laps", image=image)
+app = modal.App("ping-gp4-tree-laps", image=image)
 
 
-@app.function(cpu=1.0, memory=3072, timeout=1800, max_containers=100)
+@app.function(cpu=1.0, memory=3072, timeout=1800, max_containers=100, nonpreemptible=True)
 def lap(job: dict) -> dict:
     import subprocess
     import sys
     t = job["track"]
     gp4 = {"WindA", "WindB", "TightA", "TightB", "ChicaneA", "ChicaneB", "PinchA", "PinchB",
-           "SealWind", "SealTight", "SealChicane", "SealPinch", "SealMixA", "SealMixB"}
+           "SealWind", "SealTight", "SealChicane", "SealPinch", "SealMixA", "SealMixB",
+           "FinalWind", "FinalTight", "FinalChicane", "FinalPinch", "FinalMixA", "FinalMixB"}
     synth = ("/root/fresh-tracks" if t.startswith("Fresh") else "/root/holdout-tracks" if t.startswith("Holdout")
              else "/root/gp4-tracks" if t in gp4 else "/root/synth-tracks")
     cmd = [sys.executable, "-I", "/root/lap_runner.py", "--policy-dir", f"/root/trees/{job['candidate']}", "--weights", "/root/weights",
            "--track", t, "--seed", str(job["seed"]), f"--start={job['start']}", "--perturb", job["perturb"], "--synth-dir", synth,
-           "--size", job.get("size", "160x120")]
+           "--size", job.get("size", "160x120"), "--phase", job.get("phase", "practice")]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=1700)
     try:
         row = json.loads(p.stdout.strip().splitlines()[-1])
@@ -52,8 +54,8 @@ def lap(job: dict) -> dict:
 
 @app.local_entrypoint()
 def main(candidates: str, tracks: str, out: str, seeds: str = "0", starts: str = "0:0", perturbs: str = "none",
-         size: str = "160x120"):
-    jobs = [{"candidate": c, "track": t, "seed": int(s), "start": st, "perturb": pb, "size": size}
+         size: str = "160x120", phase: str = "practice"):
+    jobs = [{"candidate": c, "track": t, "seed": int(s), "start": st, "perturb": pb, "size": size, "phase": phase}
             for c in candidates.split(",") for t in tracks.split(",") for s in seeds.split(",")
             for st in starts.split(";") for pb in perturbs.split(",")]
     rows = list(lap.map(jobs, order_outputs=True))

@@ -104,3 +104,46 @@ Independent evaluation (423 laps, 216 multi-car scenarios, 320x240; full report 
   crashes on TightA from the off-line start on Linux, wider line (worst edge margin -0.12 m), a 4.6 cm
   box overlap in a side-by-side corner, no recovery or occlusion benefit.
 Decision: neither is integrated; no learned-steering change for GP4-GP6.
+
+## Final candidates (pushed to the team repo; weights unchanged)
+
+All three: weights repository `https://huggingface.co/piax0x/ping-gp2-weights`, revision
+`2cc86791dd823feccd665ccbbd32368c1d5b5215` (`rookie.weights.npz`, SHA-256 a30550b3…683791d5d). Same
+code (dev `dbe863b` = GP3 primary + flags); each branch only changes `SafetyConfig` defaults.
+
+| Role | Team branch | Source commit | Defaults |
+| --- | --- | --- | --- |
+| **GP4 primary (Zandvoort)** | `ping-gp4-primary` | `1852de5fc5ff1a35aa95a446d21b2c457bc6933c` | understeer K 0.002, a_lat 8, sight-distance cap 5.0 m/s / 7 m/s^2 (always), hazard guards, radar dt gate; race clear air pace 1.5 / 8.0 m/s / a_lat 7 |
+| **GP5/GP6 hidden-circuit candidate** | `ping-gp4-hidden` | `28c3138eee0f7017ef166793e2c6b64274107a7e` | K 0.0015, a_lat 8, cap 4.5 m/s / 6 m/s^2 on straights, hazard guards, radar dt gate; race clear air pace 1.4 / 7.6 m/s / a_lat 7 |
+| **Conservative fallback** | `ping-gp4-conservative` | `10066c7501c0269924d1ce8def5ab47ca92b6576` | G2CN pace (1.0 / a_lat 5 / 6.8 m/s), cap 4.5 m/s on straights, hazard guards, radar dt gate |
+
+### Release gate (exact branch trees)
+
+| Check | Primary | Hidden | Conservative | GP3 primary |
+| --- | --- | --- | --- | --- |
+| Unit tests (78; template modules needing the organizers' simulator excluded as before) | OK | OK | OK | n/a |
+| ABI v1, fresh isolated interpreter, empty env (36 checks, 0 bytes to stdout/stderr) | 36/36 | 36/36 | 36/36 | 36/36 (GP3) |
+| Pit compliance (15 sequences incl. not_required / contradictory / no race_info) | 15/15 | 15/15 | 15/15 | 15/15 |
+| No module import inside timed ticks (30k-tick scripted race) | 0 | 0 | 0 | 0 |
+| Static submission check | OK | OK | OK | OK |
+| FINAL6 (untouched) + 5 public, 2 seeds x 3 starts, 320x240, solo | 66/66, 49.25 s | 66/66, 49.98 s | 66/66, 81.37 s | 66/66, 50.99 s |
+| same, race phase (clear air) | 66/66, 50.03 s | 66/66, 52.71 s | 66/66, 81.37 s | 66/66, 57.11 s |
+| Zandvoort solo / race clear air (6 laps each) | 48.13 / 48.94 s | 48.20 / 52.11 s | 79.68 / 79.68 s | 51.25 / 56.94 s |
+| Multi-car, 176 scenarios (GP3 + GP4 suites, 10 random seeds) | 0 col, 0 exc | 0 / 0 | 0 / 0 | 0 / 0 |
+| Linux soak 54,000 steps = 2 races, idle / host heap growth / 0.25 vCPU + burners | 0 > 25 ms, p99.9 4.6-5.2 ms, RSS flat, legal stops | 0 > 25 ms | 0 > 25 ms (max 20 ms at 0.25 vCPU) | 0 > 25 ms |
+| Anonymous pinned verification | VERIFIED (64.40 s) | VERIFIED (65.52 s) | VERIFIED (106.04 s) | VERIFIED (GP3) |
+
+Cumulative 320x240 solo failure counts on hard circuits (v5-v7, 432 laps each): primary family 2
+(chicane perception glitch at 7 m/s; hairpin after an S-bend, fixed by the always-on cap), hidden 0,
+GP3 primary 10.
+
+## Residual risks
+
+- Official physics may differ from the public simulator. The understeer correction uses 55-70 % of the
+  public car's gradient as margin; check official Zandvoort practice telemetry for strikes, off-track
+  time and contact before the cutoff and fall back (hidden, then conservative) if any appear.
+- Pit flags that lag two laps make every candidate (and the GP3 primary) request extra stops
+  (unchanged pit logic); the official flags are expected to update at the stop.
+- No wrong-way recovery exists; the sight-distance cap removes most spins on test circuits but the
+  primary still has a measured ~0.5 % per-lap failure rate on extreme synthetic circuits.
+- GP3 official telemetry was not available for this round.
