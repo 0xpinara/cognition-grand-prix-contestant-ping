@@ -364,6 +364,7 @@ class Driver:
                 half_width = (CAR_WIDTH_M + width) / 2
                 track_gap = _finite(getattr(reading, "track_gap_m", 0.0), 0.0)
                 closing = _finite(getattr(reading, "closing_speed_mps", 0.0), 0.0)
+                rel_heading = _finite(getattr(reading, "relative_heading_rad", 0.0), 0.0)
             except Exception:
                 continue
 
@@ -377,6 +378,15 @@ class Driver:
                         path = float(np.clip(0.5 * curvature * lon_proj * lon_proj, -1.5, 1.5))
                         corridor = half_width + cfg.corridor_margin_m + 0.04 * min(lon, 6.0)
                         in_path = abs(lat - path) < corridor or abs(lat) < half_width + cfg.corridor_margin_m
+                        # Proactive close cut-in detection using relative_heading_rad
+                        if (not in_path) and lon < 4.5 and abs(lat) < half_width + 1.1:
+                            sin_h = math.sin(rel_heading)
+                            if lat * sin_h < -0.05:
+                                v_opp = max(1.0, speed - closing)
+                                t_cut = min(0.45, max(0.15, lon / max(speed, 1.5)))
+                                lat_proj = lat + v_opp * sin_h * t_cut
+                                if abs(lat_proj - path) < corridor or (lat * lat_proj <= 0.0):
+                                    in_path = True
                     if in_path:
                         gap = max(0.0, lon - half_length)
                         if blocker is None or gap < blocker[0]:
@@ -395,9 +405,28 @@ class Driver:
                                 v_kin = math.sqrt(lead * lead + 2.0 * a_brake * d_avail)
                                 limit = min(limit, v_follow, v_kin)
 
-            if abs(lon) <= half_length + 0.3 and 0.05 < abs(lat) < half_width + 1.0:    # alongside: no squeeze
+            if abs(lon) <= half_length + 0.45 and 0.05 < abs(lat) < half_width + 1.0:   # alongside: no squeeze + active yield
                 clearance = abs(lat) - half_width
-                allowed = MAX_STEER_RAD * min(1.0, max(0.0, (clearance - cfg.alongside_clearance_m) / 0.5))
+                drifting_in = (lat * math.sin(rel_heading)) < -0.015
+                if clearance < 0.16 or (clearance < 0.35 and drifting_in):
+                    # Opponent encroaching laterally: speed-scaled gentle steer away (bounded by road edge) & speed yield
+                    max_evade = min(0.14, 0.35 / max(speed, 2.0))
+                    evade = min(max_evade, 0.8 * max(0.05, cfg.alongside_clearance_m - clearance))
+                    try:
+                        edges = road_edges_near(observation.frame)
+                    except Exception:
+                        edges = None
+                    if edges is not None:
+                        away_margin = -edges[0] if lat > 0 else edges[1]
+                        if away_margin < 0.35:
+                            evade = 0.0
+                        elif away_margin < 0.60:
+                            evade *= (away_margin - 0.35) / 0.25
+                    allowed = -evade
+                    if lon > -0.35 and (clearance < 0.16 or drifting_in):
+                        limit = min(limit, max(0.5, 0.40 * speed))
+                else:
+                    allowed = MAX_STEER_RAD * min(1.0, max(0.0, (clearance - cfg.alongside_clearance_m) / 0.5))
                 toward = steer > allowed if lat > 0 else steer < -allowed
                 if lat > 0:
                     high = min(high, allowed)
