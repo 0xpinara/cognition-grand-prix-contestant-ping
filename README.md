@@ -37,6 +37,22 @@ python -m participants.train --output toy.weights.json
 Toy weights are for the toy track only. This kit does not include the official
 simulator, circuit assets, or race operations files.
 
+## Local practice simulator
+
+The [standalone simulator](https://github.com/Zakee47/cognition-grand-prix-sim)
+lets you drive a practice lap on Spielberg (Austrian), Silverstone (British),
+Spa (Belgian), or Zandvoort (Dutch). From this repository's root, set
+`WEIGHTS_DIR` to the directory containing a compatible checkpoint:
+
+```sh
+python -m pip install git+https://github.com/Zakee47/cognition-grand-prix-sim.git
+gp-sim lap --track spielberg --policy . --weights-dir "$WEIGHTS_DIR"
+```
+
+See the simulator README for instructions to train a compatible Rookie checkpoint.
+Local public-circuit laps are practice only. Pinned submissions are officially
+validated only on the [portal](https://cognition-grand-prix.vercel.app/garage).
+
 ## Hardware and runtime
 
 - **Official environment:** Python 3.12, PyTorch 2.6.0, and CUDA 12.4 (`cu124`). Each practice attempt and qualifying run requests one NVIDIA H100 in an isolated environment. In the race, all drivers share one H100.
