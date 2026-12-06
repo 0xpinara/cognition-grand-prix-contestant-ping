@@ -43,6 +43,7 @@ class SafetyConfig:
     pace: float = 1.3                  # multiplier on the model's target speed in solo phases
     race_pace: float = 1.2             # multiplier when observation.phase == "race" (traffic)
     lateral_accel_mps2: float = 5.0    # cornering cap at full grip, from commanded curvature
+    max_brake_mps2: float = 3.2        # conservative braking decel at full grip for kinematic stopping
     steer_rate_rad: float = 0.15       # max steering change per control tick (20 Hz)
     headway_s: float = 0.6             # following time gap to a car in our path
     standstill_gap_m: float = 0.8      # bumper-to-bumper gap kept at zero speed
@@ -55,7 +56,7 @@ class SafetyConfig:
     min_pace: float = 0.80
     damage_slowdown: float = 0.6
     no_road_speed_mps: float = 1.0
-    stuck_ticks: int = 120             # 6 s held still behind a car -> slow pass around it
+    stuck_ticks: int = 60              # 3 s held still behind a car -> slow pass around it
     pass_speed_mps: float = 1.0
     pass_creep_mps: float = 0.4
     pass_clearance_m: float = 0.8      # lateral offset of the blocking car we steer towards
@@ -93,6 +94,7 @@ class Driver:
         self._held = 0
         self._pass_side = 0
         self._pass_ticks = 0
+        self._last_tick = -1
 
     # ----------------------------------------------------------------- lifecycle
     def load(self, weights_dir: Path | None) -> None:
@@ -144,22 +146,41 @@ class Driver:
         try:
             return self._drive(observation)
         except Exception:                                    # the safety layer must never cost the run
+            cfg = self.config
             try:
                 base = self._model(observation)
             except Exception:
                 base = None
-            steer, speed = (0.8 * self._steer, self.config.no_road_speed_mps) if base is None else base
+            steer_raw, speed_raw = (0.8 * self._steer, cfg.no_road_speed_mps) if base is None else base
+            step = cfg.steer_rate_rad
+            steer_target = _finite(steer_raw, self._steer)
+            steer = float(np.clip(steer_target, self._steer - step, self._steer + step))
             steer = float(np.clip(_finite(steer, 0.0), -MAX_STEER_RAD, MAX_STEER_RAD))
             self._steer = steer
+            curvature = math.tan(abs(steer)) / WHEELBASE_M
+            corner_cap = math.sqrt(cfg.lateral_accel_mps2 * 0.7 / max(curvature, 1e-3))
+            speed = float(np.clip(min(_finite(speed_raw, cfg.no_road_speed_mps), corner_cap, 2.5), 0.0, MAX_SPEED_MPS))
             try:
                 wear, compound, _, _ = self._car(observation)
                 pit, pit_compound = self._pit(observation, wear, compound)
+                pit = bool(pit)
+                if pit_compound is not None and pit_compound not in COMPOUNDS:
+                    pit, pit_compound = False, None
             except Exception:
                 pit, pit_compound = False, None
-            return Action(steer, float(np.clip(_finite(speed, 0.0), 0.0, 4.0)), pit, pit_compound)
+            try:
+                return Action(steer, speed, pit, pit_compound)
+            except Exception:
+                return Action(0.0, 0.0)
 
     def _drive(self, observation: Observation) -> Action:
         cfg = self.config
+        tick = getattr(observation, "tick", None)
+        if isinstance(tick, int):
+            if tick == 0 and self._last_tick > 0:
+                self._reset_state()
+            self._last_tick = tick
+
         speed_now = max(0.0, _finite(observation.speed_mps, 0.0))
         base = self._model(observation)
         if base is None:                                     # no road visible: crawl, unwind steering
@@ -171,18 +192,30 @@ class Driver:
         step = cfg.steer_rate_rad
         steer = float(np.clip(steer_target, self._steer - step, self._steer + step))
 
-        wear, compound, damage, strikes = self._car(observation)
-        grip = self._grip(observation, wear, compound)
+        try:
+            wear, compound, damage, strikes = self._car(observation)
+        except Exception:
+            wear, compound, damage, strikes = 0.0, "medium", 0.0, 0
+        try:
+            grip = self._grip(observation, wear, compound)
+        except Exception:
+            grip = 0.85
 
-        limit, steer_low, steer_high, blocker = self._radar(observation, speed_now, steer)
+        limit, steer_low, steer_high, blocker = self._radar(observation, speed_now, steer, grip=grip)
+
+        situation = getattr(observation, "situation", None)
+        pit_status = str(getattr(situation, "pit_status", "none") or "none").lower()
+        in_pit = pit_status not in ("none", "", "track", "on_track", "requested", "queued")
+
         if self._pass_side:                                  # slow pass around a car that stopped
             self._pass_ticks += 1
             if (self._pass_ticks > 20 and (blocker is None or blocker[0] > 3.0)) \
-                    or self._pass_ticks > cfg.pass_timeout_ticks:
+                    or self._pass_ticks > cfg.pass_timeout_ticks or in_pit:
                 self._pass_side = self._held = 0
             else:
-                limit, steer_low, steer_high, near = self._radar(observation, speed_now, steer, narrow=True)
-                target = blocker or near
+                limit, steer_low, steer_high, near = self._radar(
+                    observation, speed_now, steer, grip=grip, narrow=True)
+                target = near or blocker
                 if target is not None:
                     shortfall = cfg.pass_clearance_m + self._pass_side * target[1]
                     steer += self._pass_side * min(MAX_STEER_RAD, max(0.0, shortfall))
@@ -190,7 +223,7 @@ class Driver:
                     limit = max(limit, cfg.pass_creep_mps)
                 limit = min(limit, cfg.pass_speed_mps)
         elif (blocker is not None and limit < 0.5 and speed_now < 0.3 and speed_target > 1.0
-              and self._pit_compound is None):
+              and not in_pit):
             self._held += 1
             if self._held >= cfg.stuck_ticks:
                 lat = blocker[1]
@@ -203,7 +236,8 @@ class Driver:
         base_pace = cfg.race_pace if getattr(observation, "phase", "") == "race" else cfg.pace
         pace = max(min(cfg.min_pace, base_pace), base_pace - cfg.strike_penalty * strikes)
         speed = speed_target * pace * math.sqrt(min(1.0, grip)) * max(0.5, 1.0 - cfg.damage_slowdown * damage)
-        curvature = math.tan(abs(steer)) / WHEELBASE_M
+        eff_steer = max(abs(steer), abs(steer_target))
+        curvature = math.tan(min(MAX_STEER_RAD, eff_steer)) / WHEELBASE_M
         speed = min(speed, math.sqrt(cfg.lateral_accel_mps2 * min(1.0, grip) / max(curvature, 1e-3)), limit)
         if damage >= 0.7:
             speed = min(speed, 2.5)
@@ -236,41 +270,65 @@ class Driver:
             grip = _grip_at_wear(DEFAULT_COMPOUND_SPECS[compound], wear)
         return min(1.2, max(0.35, grip))
 
-    def _radar(self, observation: Observation, speed: float, steer: float, narrow: bool = False):
+    def _radar(self, observation: Observation, speed: float, steer: float,
+               grip: float = 1.0, narrow: bool = False):
         """Return (speed limit, min steer, max steer, nearest in-path car as (gap_m, lateral_m))."""
         cfg = self.config
         limit, low, high, blocker = math.inf, -MAX_STEER_RAD, MAX_STEER_RAD, None
         curvature = math.tan(steer) / WHEELBASE_M
-        for reading in getattr(observation, "opponents", None) or ():
-            if not getattr(reading, "valid", False):
-                continue
-            lon = _finite(getattr(reading, "longitudinal_m", None), math.nan)
-            lat = _finite(getattr(reading, "lateral_m", None), math.nan)
-            if not (math.isfinite(lon) and math.isfinite(lat)):
-                continue
-            length = _finite(getattr(reading, "length_m", 0.0), 0.0) or CAR_LENGTH_M
-            width = _finite(getattr(reading, "width_m", 0.0), 0.0) or CAR_WIDTH_M
-            half_length = (CAR_LENGTH_M + length) / 2
-            half_width = (CAR_WIDTH_M + width) / 2
+        a_brake = cfg.max_brake_mps2 * min(1.0, max(0.35, grip))
+        try:
+            opponents = getattr(observation, "opponents", None) or ()
+        except Exception:
+            return limit, low, high, blocker
 
-            if lon > half_length and lon < cfg.radar_range_m:            # ahead: keep a safe gap
-                if narrow:                                   # passing: only physical overlap counts
-                    in_path = abs(lat) < half_width + 0.08
-                else:
-                    path = float(np.clip(0.5 * curvature * lon * lon, -3.0, 3.0))
-                    corridor = half_width + cfg.corridor_margin_m + 0.04 * lon
-                    in_path = abs(lat - path) < corridor or abs(lat) < half_width + cfg.corridor_margin_m
-                if in_path:
-                    gap = lon - half_length
-                    if blocker is None or gap < blocker[0]:
-                        blocker = (gap, lat)
-                    limit = min(limit, max(0.0, (gap - cfg.standstill_gap_m) / cfg.headway_s))
-                    closing = _finite(getattr(reading, "closing_speed_mps", 0.0), 0.0)
-                    if closing > 0:
-                        lead = max(0.0, speed - closing)
-                        desired = cfg.standstill_gap_m + cfg.headway_s * lead
-                        limit = min(limit, max(0.0, lead + cfg.follow_gain * (gap - desired)))
-            if abs(lon) <= half_length + 0.3 and abs(lat) < half_width + 1.0:    # alongside: no squeeze
+        for reading in opponents:
+            try:
+                if not getattr(reading, "valid", False):
+                    continue
+                lon = _finite(getattr(reading, "longitudinal_m", None), math.nan)
+                lat = _finite(getattr(reading, "lateral_m", None), math.nan)
+                if not (math.isfinite(lon) and math.isfinite(lat)):
+                    continue
+                length = _finite(getattr(reading, "length_m", 0.0), 0.0) or CAR_LENGTH_M
+                width = _finite(getattr(reading, "width_m", 0.0), 0.0) or CAR_WIDTH_M
+                half_length = (CAR_LENGTH_M + length) / 2
+                half_width = (CAR_WIDTH_M + width) / 2
+                track_gap = _finite(getattr(reading, "track_gap_m", 0.0), 0.0)
+                closing = _finite(getattr(reading, "closing_speed_mps", 0.0), 0.0)
+            except Exception:
+                continue
+
+            if lon > 0.0 and lon < cfg.radar_range_m:            # ahead (including close overlap): keep safe gap
+                on_same_segment = (abs(track_gap) <= 1e-6
+                                   or (-(half_length + 1.0) <= track_gap <= cfg.radar_range_m))
+                if on_same_segment:
+                    if narrow or lon <= half_length:
+                        in_path = abs(lat) < half_width + 0.08
+                    else:
+                        lon_proj = min(lon, 3.5)
+                        path = float(np.clip(0.5 * curvature * lon_proj * lon_proj, -1.5, 1.5))
+                        corridor = half_width + cfg.corridor_margin_m + 0.04 * min(lon, 6.0)
+                        in_path = abs(lat - path) < corridor or abs(lat) < half_width + cfg.corridor_margin_m
+                    if in_path:
+                        gap = max(0.0, lon - half_length)
+                        if blocker is None or gap < blocker[0]:
+                            blocker = (gap, lat)
+                        if gap <= 1e-6:
+                            limit = 0.0
+                        else:
+                            v_headway = max(0.0, (gap - cfg.standstill_gap_m) / cfg.headway_s)
+                            d_avail = max(0.0, gap - cfg.standstill_gap_m - 0.05 * speed)
+                            v_stop = math.sqrt(2.0 * a_brake * d_avail)
+                            limit = min(limit, v_headway, v_stop)
+                            if closing > 0:
+                                lead = max(0.0, speed - closing)
+                                desired = cfg.standstill_gap_m + cfg.headway_s * lead
+                                v_follow = max(0.0, lead + cfg.follow_gain * (gap - desired))
+                                v_kin = math.sqrt(lead * lead + 2.0 * a_brake * d_avail)
+                                limit = min(limit, v_follow, v_kin)
+
+            if abs(lon) <= half_length + 0.3 and 0.05 < abs(lat) < half_width + 1.0:    # alongside: no squeeze
                 clearance = abs(lat) - half_width
                 allowed = MAX_STEER_RAD * min(1.0, max(0.0, (clearance - cfg.alongside_clearance_m) / 0.5))
                 toward = steer > allowed if lat > 0 else steer < -allowed
@@ -296,18 +354,20 @@ class Driver:
         except (AttributeError, TypeError, ValueError):
             return False, None
         info = self.race_info
+        spec = DEFAULT_COMPOUND_SPECS[compound]
         must = (bool(info.get("mandatory_pit", True)) and not served) or (
             bool(info.get("mandatory_two_compounds", True)) and not satisfied)
-        if not must:
+        cliff_emergency = (not must) and window and wear >= spec["cliff_wear"] + 0.04 and (total - lap) >= 2
+        if not (must or cliff_emergency):
             self._pit_compound = None
             return False, None
         if not window:
             return False, None
-        spec = DEFAULT_COMPOUND_SPECS[compound]
-        target = self._pit_lap if self._pit_lap is not None else max(2, math.ceil(0.3 * total))
-        if not (lap >= target or wear >= spec["cliff_wear"] - 0.06 or lap >= total - 2):
-            return False, None
-        if self._pit_compound is None:
+        if must:
+            target = self._pit_lap if self._pit_lap is not None else max(2, math.ceil(0.3 * total))
+            if not (lap >= target or wear >= spec["cliff_wear"] - 0.06 or lap >= total - 2):
+                return False, None
+        if self._pit_compound is None or (must and self._pit_compound == compound):
             remaining = max(1, total - lap)
             try:
                 choice = choose_pit_compound(
@@ -316,7 +376,7 @@ class Driver:
                     track_length_m=_finite(info.get("track_length_m"), 400.0), two_compound_satisfied=satisfied)
             except Exception:
                 choice = None
-            if choice not in COMPOUNDS or choice == compound:
+            if choice not in COMPOUNDS or (must and choice == compound):
                 choice = next(c for c in ("hard", "medium", "soft") if c != compound)
             self._pit_compound = choice
         return True, self._pit_compound
