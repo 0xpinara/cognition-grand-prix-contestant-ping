@@ -21,6 +21,7 @@ import numpy as np
 
 from simulation.grand_prix.policy import Action, Observation
 
+from .cv_planner import road_edges_near
 from .pretrained_policy import _limit_blas_threads
 from .rookie_policy import CHECKPOINT_NAME as ROOKIE_CHECKPOINT, Policy as RookiePolicy, camera_features
 from .track_model import load_track_policy
@@ -72,9 +73,16 @@ def _finite(value, default: float) -> float:
 
 
 def plan_pit_lap(race_info: dict) -> int:
-    """First lap of the pit window: a car that never pits scores zero, so the mandatory stop is
-    requested as soon as it is allowed and kept requested until it has been served."""
-    return max(1, int(_finite(race_info.get("pit_window_start_lap"), 2)))
+    """First lap of the pit window by default so the mandatory stop is guaranteed early;
+    at high track degradation (>= 1.5) on >=8-lap races, split closer to 40% of the race
+    so the second stint stays below the hard-tyre wear cliff without needing a second stop."""
+    start = max(1, int(_finite(race_info.get("pit_window_start_lap"), 2)))
+    deg = _finite(race_info.get("track_degradation"), 1.0)
+    total = int(_finite(race_info.get("total_laps"), 10))
+    end = int(_finite(race_info.get("pit_window_end_lap"), max(start, total - 1)))
+    if deg >= 1.5 and total >= 8 and end >= start + 3:
+        return min(end - 2, max(start, math.ceil(0.4 * total)))
+    return start
 
 
 class Driver:
@@ -91,6 +99,9 @@ class Driver:
     def _reset_state(self) -> None:
         self._steer = 0.0
         self._pit_compound: str | None = None
+        self._pit_from: str | None = None
+        self._compound_change_ticks = 0
+        self._stop_done = False
         self._held = 0
         self._pass_side = 0
         self._pass_ticks = 0
@@ -131,10 +142,33 @@ class Driver:
         return choice if choice in COMPOUNDS else "medium"
 
     # ----------------------------------------------------------------- control
+    @staticmethod
+    def _occluders(observation: Observation) -> tuple[tuple[float, float, float, float], ...]:
+        occluders = []
+        try:
+            opponents = getattr(observation, "opponents", None) or ()
+        except Exception:
+            return ()
+        for reading in opponents:
+            try:
+                if not getattr(reading, "valid", False):
+                    continue
+                lon = _finite(getattr(reading, "longitudinal_m", None), math.nan)
+                lat = _finite(getattr(reading, "lateral_m", None), math.nan)
+                if not (math.isfinite(lon) and math.isfinite(lat)) or not (0.9 < lon < 10.5 and abs(lat) < 4.5):
+                    continue
+                length = _finite(getattr(reading, "length_m", 0.0), 0.0) or CAR_LENGTH_M
+                width = _finite(getattr(reading, "width_m", 0.0), 0.0) or CAR_WIDTH_M
+                occluders.append((lon, lat, 0.5 * length, 0.5 * width))
+            except Exception:
+                continue
+        return tuple(occluders)
+
     def _model(self, observation: Observation) -> tuple[float, float] | None:
         speed = _finite(observation.speed_mps, 0.0)
         if self._rookie is not None:
-            features = camera_features(observation.frame, speed)
+            occluders = self._occluders(observation)
+            features = camera_features(observation.frame, speed, occluders=occluders)
             if features is None:
                 return None
             return self._rookie.predict(*features)
@@ -205,7 +239,8 @@ class Driver:
 
         situation = getattr(observation, "situation", None)
         pit_status = str(getattr(situation, "pit_status", "none") or "none").lower()
-        in_pit = pit_status not in ("none", "", "track", "on_track", "requested", "queued")
+        in_pit = any(word in pit_status for word in (
+            "lane", "box", "servic", "pitting", "in_pit", "entering", "exiting"))
 
         if self._pass_side:                                  # slow pass around a car that stopped
             self._pass_ticks += 1
@@ -218,7 +253,22 @@ class Driver:
                 target = near or blocker
                 if target is not None:
                     shortfall = cfg.pass_clearance_m + self._pass_side * target[1]
-                    steer += self._pass_side * min(MAX_STEER_RAD, max(0.0, shortfall))
+                    extra = self._pass_side * min(MAX_STEER_RAD, max(0.0, shortfall))
+                    try:
+                        edges = road_edges_near(observation.frame)
+                    except Exception:
+                        edges = None
+                    if edges is not None:
+                        edge_margin = edges[1] if self._pass_side > 0 else -edges[0]
+                        opp_margin = -edges[0] if self._pass_side > 0 else edges[1]
+                        if edge_margin < 0.22:
+                            if opp_margin > edge_margin + 0.20 and self._pass_ticks < 40:
+                                self._pass_side = -self._pass_side
+                                shortfall = cfg.pass_clearance_m + self._pass_side * target[1]
+                                extra = self._pass_side * min(MAX_STEER_RAD, max(0.0, shortfall))
+                            else:
+                                extra = 0.0
+                    steer += extra
                 if near is not None and near[0] > 0.35:
                     limit = max(limit, cfg.pass_creep_mps)
                 limit = min(limit, cfg.pass_speed_mps)
@@ -227,7 +277,19 @@ class Driver:
             self._held += 1
             if self._held >= cfg.stuck_ticks:
                 lat = blocker[1]
-                self._pass_side = -1 if lat > 0.05 else 1 if lat < -0.05 else (1 if steer > 0 else -1)
+                try:
+                    edges = road_edges_near(observation.frame)
+                except Exception:
+                    edges = None
+                if edges is not None:
+                    room_left = edges[1] - (lat + CAR_WIDTH_M)
+                    room_right = (lat - CAR_WIDTH_M) - edges[0]
+                    if abs(room_left - room_right) > 0.05:
+                        self._pass_side = 1 if room_left > room_right else -1
+                    else:
+                        self._pass_side = -1 if lat > 0.05 else 1 if lat < -0.05 else (1 if steer > 0 else -1)
+                else:
+                    self._pass_side = -1 if lat > 0.05 else 1 if lat < -0.05 else (1 if steer > 0 else -1)
                 self._pass_ticks = 0
         else:
             self._held = 0
@@ -300,8 +362,7 @@ class Driver:
                 continue
 
             if lon > 0.0 and lon < cfg.radar_range_m:            # ahead (including close overlap): keep safe gap
-                on_same_segment = (abs(track_gap) <= 1e-6
-                                   or (-(half_length + 1.0) <= track_gap <= cfg.radar_range_m))
+                on_same_segment = abs(track_gap) <= 1e-6 or abs(track_gap) <= cfg.radar_range_m
                 if on_same_segment:
                     if narrow or lon <= half_length:
                         in_path = abs(lat) < half_width + 0.08
@@ -355,8 +416,18 @@ class Driver:
             return False, None
         info = self.race_info
         spec = DEFAULT_COMPOUND_SPECS[compound]
-        must = (bool(info.get("mandatory_pit", True)) and not served) or (
-            bool(info.get("mandatory_two_compounds", True)) and not satisfied)
+        if self._pit_from is not None and compound != self._pit_from:
+            if compound == self._pit_compound and wear < 0.08:
+                self._stop_done = True
+            else:
+                self._compound_change_ticks += 1
+                if self._compound_change_ticks >= 5:
+                    self._stop_done = True
+        else:
+            self._compound_change_ticks = 0
+        done = served or satisfied or self._stop_done
+        must = (bool(info.get("mandatory_pit", True)) and not done) or (
+            bool(info.get("mandatory_two_compounds", True)) and not (satisfied or self._stop_done))
         cliff_emergency = (not must) and window and wear >= spec["cliff_wear"] + 0.04 and (total - lap) >= 2
         if not (must or cliff_emergency):
             self._pit_compound = None
@@ -365,6 +436,8 @@ class Driver:
             return False, None
         if must:
             target = self._pit_lap if self._pit_lap is not None else max(2, math.ceil(0.3 * total))
+            if degradation >= 1.5 and total >= 8:
+                target = min(total - 3, max(target, math.ceil(0.4 * total)))
             if not (lap >= target or wear >= spec["cliff_wear"] - 0.06 or lap >= total - 2):
                 return False, None
         if self._pit_compound is None or (must and self._pit_compound == compound):
@@ -378,5 +451,5 @@ class Driver:
                 choice = None
             if choice not in COMPOUNDS or (must and choice == compound):
                 choice = next(c for c in ("hard", "medium", "soft") if c != compound)
-            self._pit_compound = choice
+            self._pit_compound, self._pit_from = choice, compound
         return True, self._pit_compound

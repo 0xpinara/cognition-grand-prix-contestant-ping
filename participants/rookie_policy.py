@@ -18,8 +18,8 @@ _CROSS = np.triu_indices(_FEATURES)
 _COEFFICIENTS = 1 + _FEATURES + len(_CROSS[0])
 
 
-def camera_features(frame: np.ndarray, speed: float) -> tuple[np.ndarray, np.ndarray] | None:
-    x, y = _centerline(frame)
+def camera_features(frame: np.ndarray, speed: float, occluders=()) -> tuple[np.ndarray, np.ndarray] | None:
+    x, y = _centerline(frame, occluders=occluders)
     if not len(x):
         return None
     near = np.interp(_NEAR, x, y)

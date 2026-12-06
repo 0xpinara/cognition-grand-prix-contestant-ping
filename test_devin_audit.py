@@ -240,6 +240,72 @@ class RobustnessAndFallbackTest(unittest.TestCase):
             self.assertTrue(0.0 <= action.target_speed_mps <= MAX_SPEED_MPS)
             self.assertLess(action.target_speed_mps, 2.0)
 
+    def test_camera_occlusion_recovery_bridges_colored_opponent(self):
+        from participants.cv_planner import _centerline
+        frame = np.full((240, 320, 3), 96, dtype=np.uint8)
+        frame[:100] = (90, 140, 200)
+        frame[100:, :40] = (48, 110, 52)
+        frame[100:, 280:] = (48, 110, 52)
+        occ = frame.copy()
+        occ[115:190, 125:195] = (220, 25, 25)  # bright red opponent 2m dead ahead
+        x_raw, _ = _centerline(occ)
+        x_rec, y_rec = _centerline(occ, occluders=((2.0, 0.0, 0.29, 0.155),))
+        self.assertLess(len(x_raw), 10)
+        self.assertGreaterEqual(len(x_rec), 35)
+        self.assertLess(float(np.max(np.abs(y_rec[1:]))), 0.05)
+
+    def test_stopped_car_pass_chooses_wider_road_side_near_boundary(self):
+        # Asymmetric road: green grass on right (cols 180..320), wide grey road on left (cols 0..180).
+        frame = np.full((240, 320, 3), 96, dtype=np.uint8)
+        frame[:100] = (90, 140, 200)
+        frame[100:, 180:] = (48, 110, 52)
+        policy = StubDriver((0.0, 4.0))
+        # Blocker is slightly left (+0.10m), so naive lat-only logic would pass RIGHT (-1) into grass.
+        blocker = opp(1.2, 0.10)
+        for t in range(policy.config.stuck_ticks + 5):
+            action = policy.drive(Observation(frame, 0.0, 10 + t, "race", opponents=(blocker,)))
+        self.assertEqual(policy._pass_side, 1)
+        self.assertGreater(action.steering_rad, 0.1)
+
+    def test_high_degradation_shifts_pit_lap_to_avoid_cliff(self):
+        from participants.ping_driver import plan_pit_lap
+        base_info = {"total_laps": 10, "pit_window_start_lap": 2, "pit_window_end_lap": 9, "track_degradation": 1.0}
+        high_info = {**base_info, "track_degradation": 1.5}
+        self.assertEqual(plan_pit_lap(base_info), 2)
+        self.assertEqual(plan_pit_lap(high_info), 4)
+
+    def test_inverted_track_gap_still_triggers_braking(self):
+        policy = StubDriver((0.0, 5.0))
+        car = opp(2.0, 0.0, closing=-4.0, track_gap=-2.0)
+        action = policy.drive(obs([car], speed=4.0))
+        self.assertLess(action.target_speed_mps, 1.8)
+
+    def test_unknown_pit_status_does_not_block_stuck_pass(self):
+        policy = StubDriver((0.0, 4.0))
+        sit = RaceSituation(3, 2, 10, None, None, 1.0, True, "open", False, False, "medium", 2.0, ("medium",))
+        blocker = opp(1.3, 0.0)
+        for t in range(policy.config.stuck_ticks + 5):
+            action = policy.drive(obs([blocker], speed=0.0, tick=10 + t, situation=sit))
+        self.assertGreater(abs(action.steering_rad), 0.2)
+
+    def test_one_tick_compound_flicker_does_not_abort_mandatory_pit(self):
+        policy = StubDriver((0.0, 4.0))
+        policy.choose_starting_tyre({"total_laps": 10, "pit_window_start_lap": 2, "mandatory_pit": True, "mandatory_two_compounds": True})
+        s_soft = RaceSituation(3, 2, 10, None, None, 1.0, True, "none", False, False, "soft", 2.0, ("soft",))
+        s_flicker = RaceSituation(3, 2, 10, None, None, 1.0, True, "none", False, False, "medium", 2.0, ("soft",))
+        a1 = policy.drive(obs([], speed=4.0, tick=10, situation=s_soft, tyre_wear=0.25))
+        self.assertTrue(a1.pit_request)
+        # 1-tick flicker to medium while wear is still high must NOT permanently latch _stop_done.
+        policy.drive(obs([], speed=4.0, tick=11, situation=s_flicker, tyre_wear=0.25))
+        a3 = policy.drive(obs([], speed=4.0, tick=12, situation=s_soft, tyre_wear=0.25))
+        self.assertFalse(policy._stop_done)
+        self.assertTrue(a3.pit_request)
+        # Genuine stop (requested compound + fresh tyres wear < 0.08) latches _stop_done cleanly.
+        s_served = RaceSituation(3, 3, 10, None, None, 1.0, True, "none", False, False, a1.pit_compound, 0.0, ("soft", a1.pit_compound))
+        a4 = policy.drive(obs([], speed=4.0, tick=13, situation=s_served, tyre_wear=0.01))
+        self.assertTrue(policy._stop_done)
+        self.assertFalse(a4.pit_request)
+
 
 if __name__ == "__main__":
     unittest.main()

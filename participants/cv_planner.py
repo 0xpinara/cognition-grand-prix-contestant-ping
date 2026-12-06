@@ -47,7 +47,48 @@ def _ground_bounds(height: int, width: int, hfov_deg=100, pitch_deg=8, camera_he
     return firsts, lasts
 
 
-def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarray]:
+def road_edges_near(frame: np.ndarray, calibration=()) -> tuple[float, float] | None:
+    """Return visible (right_edge_m, left_edge_m) of the road 1.0-2.0 m ahead, or None if symmetric/unseen."""
+    h, w = frame.shape[:2]
+    rows, cols, visible = _ground_pixels(h, w, *calibration)
+    firsts, lasts = _ground_bounds(h, w, *calibration)
+    near_rows, near_cols, near_vis = rows[:5], cols[:5], visible[:5]
+    samples = frame[near_rows[:, None], near_cols].astype(np.int16)
+    red, green, blue = samples[:, :, 0], samples[:, :, 1], samples[:, :, 2]
+    road = near_vis & (np.abs(red - green) <= 23) & (np.abs(blue - green) <= 26)
+    road &= (green >= 14) & (green <= 245)
+
+    n_strips, n_lat = road.shape
+    padded = np.empty((n_strips, n_lat + 2), dtype=bool)
+    padded[:, 0] = False
+    padded[:, -1] = False
+    padded[:, 1:-1] = road
+    transitions = padded[:, 1:] != padded[:, :-1]
+
+    lows_out, highs_out = [], []
+    for idx in range(n_strips):
+        edges = np.flatnonzero(transitions[idx])
+        if edges.size == 0:
+            continue
+        lows = _LATERAL[edges[::2]]
+        highs = _LATERAL[edges[1::2] - 1]
+        broad = (highs - lows) >= 0.35
+        lows, highs = lows[broad], highs[broad]
+        if lows.size == 0:
+            continue
+        # Span across all visible road segments on this near strip (handles an opponent splitting the strip).
+        lo, hi = float(lows[0]), float(highs[-1])
+        first, last = float(firsts[idx]), float(lasts[idx])
+        if lo == first and hi == last:
+            continue
+        lows_out.append(lo)
+        highs_out.append(hi)
+    if not lows_out:
+        return None
+    return float(np.median(lows_out)), float(np.median(highs_out))
+
+
+def _centerline(frame: np.ndarray, calibration=(), occluders=()) -> tuple[np.ndarray, np.ndarray]:
     h, w = frame.shape[:2]
     rows, cols, visible = _ground_pixels(h, w, *calibration)
     firsts, lasts = _ground_bounds(h, w, *calibration)
@@ -73,7 +114,18 @@ def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarr
             break
         if edges.size > 2:
             gaps = edges[2::2] - edges[1:-1:2]
-            join = np.flatnonzero(gaps <= 5)
+            join_mask = gaps <= 5
+            if occluders:
+                d = float(_DISTANCES[idx])
+                gap_los = _LATERAL[edges[1:-1:2] - 1]
+                gap_his = _LATERAL[edges[2::2]]
+                for olon, olat, ohlen, ohwid in occluders:
+                    if d >= max(0.9, olon - ohlen - 0.5):
+                        scale = d / max(olon, 0.5)
+                        lat_s = olat * scale
+                        hw_s = (ohwid + 0.22) * max(1.0, scale)
+                        join_mask |= (gap_his >= lat_s - hw_s) & (gap_los <= lat_s + hw_s)
+            join = np.flatnonzero(join_mask)
             if join.size:
                 mask = np.ones(edges.size, dtype=bool)
                 mask[2 * join + 1] = False
