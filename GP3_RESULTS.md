@@ -29,3 +29,51 @@ representative (see LATENCY_INVESTIGATION.md).
 
 **Status:** paused for the official latency investigation (GP3 cannot benefit from speed if the official
 path times out). Next: seeds 1–2, safety battery and multi-car on the best configs, then HOLDOUT.
+
+## Update — organizers confirmed the official timeouts were their infrastructure (GP2 will be rerun)
+
+### Batch 2 — DEV, seeds 0–2 (330 laps on Modal CPU)
+
+| Variant | Valid | Δ vs A4 | Notes |
+| --- | --- | --- | --- |
+| A4 | 33/33 | — | |
+| L65V8 / L7V8 / L8V8 (a_lat 6.5 / 7 / 8, vmax 8, pace 1.5) | 33/33 each | −13.5 / −14.5 / −15.8 % | 0 excursions |
+| L7V8 + adaptive a_lat | 33/33 | −14.5 % | no gain |
+| CNN steering + a_lat 7–8, vmax 8 | 30–31/33 | −15.4 to −16.7 % | **rejected**: collisions on SpaRev (~528 m) and Spielberg |
+| CNN steering + visible-road boost (pace 1.3) | 33/33 | −8.9 % | safe but slower than Rookie steering + higher limits |
+
+### Batch 3 — DEV robustness (seed 0)
+
+| Variant | Off-centre/angled starts (4 poses) | Camera perturbations (dark, warm, noise, painted car) |
+| --- | --- | --- |
+| A4 | 44/44 | 44/44 |
+| **L7V8** | **44/44** (−14.4 %) | **44/44** (−14.4 %) |
+| L8V8 | 43/44 (turned around after an angled Spa start) | 43/44 (SpaRev dark collision) |
+| P1 (L7V8 + adaptive a_lat) | 43/44 (Spa start collision) | 44/44 |
+
+Adaptive a_lat dropped (no gain, one extra failure). L7V8 chosen: 121/121 valid across seeds, starts and perturbations.
+
+### Sealed HOLDOUT — evaluated once, P2 (= G1 settings) vs A4 only
+
+| Test | A4 | P2 / G1 |
+| --- | --- | --- |
+| 6 circuits × seeds 0–1 (Zandvoort, ZandvoortRev, HoldoutA–D) | 12/12 | **12/12, −14.2 to −14.9 %** |
+| 6 circuits × 2 off-centre starts × {clean, dark} | 24/24 | **24/24, −14.4 to −14.8 %** |
+
+## Candidate G1 — `ping-gp3-g1` @ `4b4d0b9aef7723290028c066e563ba25f0ffe8aa`
+
+Settings (all other logic = A4): pace 1.5 solo / 1.3 race; cornering a_lat 7.0 solo / 6.0 race; top speed
+8.0 solo / 7.2 race; top speed × sqrt(grip). Weights unchanged (`piax0x/ping-gp2-weights@2cc86791…`).
+
+| Gate | Result |
+| --- | --- |
+| Unit tests | 62/62 |
+| Quick gate vs A4 | PASS 8/8; Silverstone 67.26 s (A4 78.56), Spa 77.51 s (91.16), Zandvoort 51.26 s (59.80) |
+| Safety battery (race phase) | same failure set as A4 (3 m cut-in, alongside drift-in); smaller margins: 3 m cut-in −0.55 m (A4 −0.16), gentle cut-in +1.36 m (+2.21), R10 bend +0.33 m (+0.43) |
+| Devin multi-car harness | 12/12 PASS, 0 collisions / excursions / exceptions |
+| Radar sign conventions | 0 collisions in 30 runs |
+| Pit compliance | one stop on a new compound in every realistic sequence (incl. missing/contradictory race_info, compound flicker) |
+| Full-path latency (Modal Linux, separate worker, 301 KB JSON-lines at 20 Hz) | max end-to-end 5.2–13.9 ms in all environments; 0 ticks > 25 ms |
+| Anonymous pinned verification | VERIFIED (Silverstone 67.26 s, 0 excursions) |
+
+Fallback: A4C `bf5b88e` (validated GP2 deployment).
