@@ -24,7 +24,8 @@ def run(policy_dir, weights):
     frame[:100] = (120, 160, 220)
 
     def sequence(*, optional=False, window=(2, 9), flag_lag=0, wear_after=0.2, degradation=1.0,
-                 race_info=True, contradictory=False, flicker=False):
+                 race_info=True, contradictory=False, flicker=False, status="none", status_after=None,
+                 status_until_window=None):
         policy = driver.Drive()
         policy.load(weights)
         info = {"total_laps": 10, "pit_window_start_lap": window[0], "pit_window_end_lap": window[1],
@@ -44,7 +45,9 @@ def run(policy_dir, weights):
             wear = 0.15 * lap if not stops else base + 0.05 * (lap - stops[-1])
             situation = P.RaceSituation(
                 position=3, lap=lap, total_laps=10, gap_ahead_m=None, gap_behind_m=None, grip_fraction=1.0,
-                pit_window_open=in_window, pit_status="none", pit_requested=False,
+                pit_window_open=in_window,
+                pit_status=(status_until_window if status_until_window and lap < window[0] else
+                            status if not stops else (status_after or status)), pit_requested=False,
                 mandatory_stop_served=flags_served, tyre_compound=compound,
                 compounds_used=tuple(used) if flags_served or not stops else (used[0],),
                 track_degradation=degradation, two_compound_satisfied=flags_served and len(set(used)) >= 2)
@@ -77,6 +80,13 @@ def run(policy_dir, weights):
         "contradictory_race_info": sequence(contradictory=True),
         "compound_flicker_before_stop": sequence(flicker=True),
         "flags_lag_2_laps_fresh_tyres": sequence(flag_lag=2, wear_after=0.02),
+        # undocumented pit_status strings seen or plausible in official telemetry
+        "status_not_required_throughout": sequence(status="not_required"),
+        "status_not_required_before_window": sequence(status_until_window="not_required"),
+        "status_not_required_after_stop": sequence(status_after="not_required"),
+        "status_required_throughout": sequence(status="required"),
+        "contradictory_and_not_required": sequence(contradictory=True, status="not_required"),
+        "no_race_info_and_not_required": sequence(race_info=False, status="not_required"),
     }
 
 

@@ -58,6 +58,7 @@ def main():
     parser.add_argument("--synth-dir", type=Path)
     parser.add_argument("--cutoff", type=float, default=220.0)
     parser.add_argument("--config-json", default="", help="SafetyConfig overrides for participants.ping_driver")
+    parser.add_argument("--size", default="160x120", help="camera WIDTHxHEIGHT; the official worker sends 320x240")
     args = parser.parse_args()
 
     sys.path.insert(0, str(args.policy_dir.resolve()))
@@ -98,14 +99,15 @@ def main():
         trace.append((observation.speed_mps, action.steering_rad, action.target_speed_mps))
         return action
 
-    result = tt.run_lap(drive, tt.TimeTrialConfig(map_name=args.track, seed=args.seed, camera_seed=args.seed),
-                        cutoff_s=args.cutoff)
+    width, height = (int(v) for v in args.size.lower().split("x"))
+    result = tt.run_lap(drive, tt.TimeTrialConfig(map_name=args.track, seed=args.seed, camera_seed=args.seed,
+                                                  image_width=width, image_height=height), cutoff_s=args.cutoff)
     arr = np.asarray(trace) if trace else np.zeros((2, 3))
     speed, steer, _ = arr.T
     dsteer = np.diff(steer)
     moves = dsteer[np.abs(dsteer) > 0.005]
     flips = int(np.sum(np.sign(moves[1:]) != np.sign(moves[:-1]))) if len(moves) > 1 else 0
-    print(json.dumps({**result, "seed": args.seed, "start": args.start, "perturb": args.perturb,
+    print(json.dumps({**result, "seed": args.seed, "start": args.start, "perturb": args.perturb, "size": args.size,
                       "steer_jitter": round(float(np.mean(np.abs(dsteer))), 4) if len(dsteer) else 0.0,
                       "steer_flips_per_s": round(flips / max(len(arr) / 20.0, 1e-9), 3),
                       "speed_mean": round(float(speed.mean()), 3),

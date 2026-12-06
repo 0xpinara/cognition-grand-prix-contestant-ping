@@ -21,23 +21,38 @@ image = (
     .add_local_file(ROOT / "tools" / "lap_runner.py", "/root/src/tools/lap_runner.py")
     .add_local_dir(BASE / "synth-tracks", "/root/synth-tracks")
     .add_local_dir(BASE / "holdout-tracks", "/root/holdout-tracks")
+    .add_local_dir(BASE / "fresh-tracks", "/root/fresh-tracks")
+    .add_local_dir(BASE / "gp4-tracks", "/root/gp4-tracks")
 )
 for name in ("weights-rookie-godot", "weights-gp3-combo", "weights-gp3-combo-c2"):
     image = image.add_local_dir(BASE / name, f"/root/{name}")
-app = modal.App("ping-gp3-laps", image=image)
+app = modal.App("ping-gp4-laps", image=image)
+GP4_TRACKS = {p.name for p in (BASE / "gp4-tracks").iterdir()} if (BASE / "gp4-tracks").is_dir() else set()
+DEV4 = ["WindA", "WindB", "TightA", "TightB", "ChicaneA", "ChicaneB", "PinchA", "PinchB"]
+SEAL4 = ["SealWind", "SealTight", "SealChicane", "SealPinch", "SealMixA", "SealMixB"]
 
 
-@app.function(cpu=1.0, memory=3072, timeout=1800, max_containers=100)
+def synth_dir(track: str) -> str:
+    if track.startswith("Fresh"):
+        return "/root/fresh-tracks"
+    if track.startswith("Holdout"):
+        return "/root/holdout-tracks"
+    if track in GP4_TRACKS or track in DEV4 or track in SEAL4:
+        return "/root/gp4-tracks"
+    return "/root/synth-tracks"
+
+
+@app.function(cpu=1.0, memory=3072, timeout=1800, max_containers=100, nonpreemptible=True)
 def lap(job: dict) -> dict:
     import subprocess
     import sys
 
     track = job["track"]
-    synth = "/root/holdout-tracks" if track.startswith("Holdout") else "/root/synth-tracks"
+    synth = synth_dir(track)
     cmd = [sys.executable, "-I", "/root/src/tools/lap_runner.py", "--policy-dir", "/root/src",
            "--weights", f"/root/{Path(job['weights']).name}", "--track", track, "--seed", str(job["seed"]),
            f"--start={job['start']}", "--perturb", job.get("perturb", "none"), "--synth-dir", synth,
-           "--config-json", json.dumps(job.get("config", {}))]
+           "--config-json", json.dumps(job.get("config", {})), "--size", job.get("size", "160x120")]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1700)
     try:
         row = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -48,15 +63,17 @@ def lap(job: dict) -> dict:
 
 
 @app.local_entrypoint()
-def main(variants: str, out: str, tracks: str = "dev", seeds: str = "0", starts: str = "0:0", perturbs: str = "none"):
+def main(variants: str, out: str, tracks: str = "dev", seeds: str = "0", starts: str = "0:0", perturbs: str = "none",
+         size: str = "160x120"):
     import sys
     sys.path.insert(0, str(ROOT / "tools"))
     from gp3_sweep import DEV, HOLDOUT, summarise
 
     spec = json.loads(Path(variants).read_text())
-    names = DEV if tracks == "dev" else HOLDOUT if tracks == "holdout" else tracks.split(",")
+    names = (DEV if tracks == "dev" else HOLDOUT if tracks == "holdout" else DEV4 if tracks == "dev4"
+             else SEAL4 if tracks == "seal4" else tracks.split(","))
     jobs = [{"variant": n, "config": v.get("config", {}), "weights": v["weights"], "track": t, "seed": int(s), "start": st,
-             "perturb": pb}
+             "perturb": pb, "size": size}
             for t in names for s in seeds.split(",") for st in starts.split(";") for pb in perturbs.split(",")
             for n, v in spec.items()]
     rows = list(lap.map(jobs, order_outputs=True))
