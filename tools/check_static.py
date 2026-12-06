@@ -64,7 +64,7 @@ if bad:
 notes.append(f"driver import closure: {len(seen)} files, external: {sorted(external)}")
 
 checkpoints = [p.name for p in weights.iterdir() if p.is_file()] if weights.is_dir() else []
-if sorted(checkpoints) not in (["rookie.weights.npz"], ["track.weights.npz"]):
+if sorted(checkpoints) not in (["challenger.weights.npz"], ["rookie.weights.npz"], ["track.weights.npz"]):
     problems.append(f"weights dir must hold exactly one PING checkpoint, found {checkpoints}")
 if any(p.stat().st_size > 25 * 2**20 for p in weights.iterdir() if p.is_file()):
     problems.append("weights file exceeds 25 MiB")

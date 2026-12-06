@@ -744,3 +744,53 @@ def main(
         for r in results:
             vm = r["val_metrics"]
             print(f"LOCO {r['holdout_circuit']:11s} | steer_mae={vm['steer_mae']:.4f} spd_mae={vm['speed_mae']:.3f} wt={vm['wrong_turn']*100:.1f}%")
+    elif mode == "v2_and_loco":
+        jobs = [
+            train_run.spawn(
+                run_name="c2_hybrid_v2_tight_speed",
+                arch="hybrid_residual",
+                data_regime="core_plus_traffic",
+                val_mode="episode",
+                epochs=epochs,
+                lr=1.2e-3,
+                incumbent_bytes=inc_bytes,
+                max_delta_steer=0.18,
+                max_delta_speed=0.50,
+            ),
+            train_run.spawn(
+                run_name="c1_spatial_cnn_traffic",
+                arch="spatial_cnn",
+                data_regime="core_plus_traffic",
+                val_mode="episode",
+                epochs=epochs,
+                lr=1.5e-3,
+                incumbent_bytes=inc_bytes,
+                mirror_avg=True,
+            ),
+            *[
+                train_run.spawn(
+                    run_name=f"loco_hybrid_{c.lower()}",
+                    arch="hybrid_residual",
+                    data_regime="core",
+                    val_mode="loco",
+                    holdout_circuit=c,
+                    epochs=35,
+                    lr=1.2e-3,
+                    incumbent_bytes=inc_bytes,
+                    max_delta_steer=0.18,
+                    max_delta_speed=0.50,
+                )
+                for c in ("Silverstone", "Spa", "Spielberg")
+            ],
+        ]
+        results = [j.get() for j in jobs]
+        print("\n=== V2 + LOCO COMPLETE ===")
+        for r in results:
+            z = r["zandvoort"]
+            vm = r["val_metrics"]
+            print(
+                f"{r['run_name']:28s} | val={vm['steer_mae']:.4f} | "
+                f"z_ref={z['map_reference']['steer_mae']:.4f} z_rec={z['recovery']['steer_mae']:.4f} "
+                f"z_cor={z['corner']['steer_mae']:.4f} z_grid={z['race_grid']['steer_mae']:.4f} | "
+                f"{r['elapsed_s']}s"
+            )

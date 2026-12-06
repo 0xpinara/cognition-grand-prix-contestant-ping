@@ -1,11 +1,11 @@
-"""Official entry point: team PING driver (learned road-geometry model + racing-safety layer).
+"""Official entry point: team PING Challenger driver (learned SpatialCNN/HybridResidual + safety layer).
 
 The runner imports ``Drive``, instantiates it with no arguments, calls ``load(weights_dir)`` once
-and then ``drive(observation)`` every control tick. Stage exactly one of ``rookie.weights.npz``
-(preferred) or ``track.weights.npz`` in the weights repository.
+and then ``drive(observation)`` every control tick. Stage ``challenger.weights.npz`` (preferred)
+or fall back to ``rookie.weights.npz`` / ``track.weights.npz`` in the weights repository.
 """
 
-from participants.ping_driver import Driver
+from participants.challenger_driver import ChallengerDriver
 
-Drive = Driver
+Drive = ChallengerDriver
 drive = Drive()
