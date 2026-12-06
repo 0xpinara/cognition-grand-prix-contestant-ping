@@ -1,11 +1,17 @@
-"""Official entry point: team PING driver (learned road-geometry model + racing-safety layer).
+"""DIAGNOSTIC ONLY - not a racing policy. Replies instantly with a constant stationary action so the
+official end-to-end latency can be measured with (near) zero policy work. Never pits; never drives."""
 
-The runner imports ``Drive``, instantiates it with no arguments, calls ``load(weights_dir)`` once
-and then ``drive(observation)`` every control tick. Stage exactly one of ``rookie.weights.npz``
-(preferred) or ``track.weights.npz`` in the weights repository.
-"""
+from simulation.grand_prix.policy import Action
 
-from participants.ping_driver import Driver
+_STOP = Action(0.0, 0.0)
 
-Drive = Driver
+
+class Drive:
+    def load(self, weights_dir):
+        return None
+
+    def drive(self, observation):
+        return _STOP
+
+
 drive = Drive()
