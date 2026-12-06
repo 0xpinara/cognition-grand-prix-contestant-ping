@@ -64,6 +64,30 @@ def _stint_score(
     return total
 
 
+def _stint_prefix(
+    compound: str,
+    max_laps: int,
+    track_length_m: float,
+    track_degradation: float,
+    total_laps: int,
+    specs: Mapping[str, Mapping[str, float]],
+) -> list[float]:
+    """Running ``_stint_score`` totals: element n is the score of an n-lap stint."""
+    spec = specs[compound]
+    lap_wear = _estimate_lap_wear(compound, track_length_m, track_degradation, total_laps, specs)
+    total = 0.0
+    prefix = [0.0]
+    for lap_index in range(max_laps):
+        mid_wear = min(1.0, (lap_index + 0.5) * lap_wear)
+        end_wear = min(1.0, (lap_index + 1.0) * lap_wear)
+        grip = 0.5 * (_grip_at_wear(spec, mid_wear) + _grip_at_wear(spec, end_wear))
+        if end_wear > spec["cliff_wear"]:
+            grip -= 0.08 * (end_wear - spec["cliff_wear"])
+        total += grip
+        prefix.append(total)
+    return prefix
+
+
 def choose_starting_tyre(race_info: Mapping[str, object]) -> str:
     """Select the starting dry compound ('soft', 'medium', or 'hard') for a race."""
     available = tuple(race_info.get("available_compounds") or COMPOUNDS)
@@ -77,6 +101,10 @@ def choose_starting_tyre(race_info: Mapping[str, object]) -> str:
 
     best_score = float("-inf")
     best_first = "medium"
+    # prefix[c][n] == _stint_score(c, n, ...) bit for bit (same summation order), so the search is
+    # O(compounds x laps) instead of O(compounds^2 x pit window x laps): ~0.1 ms even for long races.
+    longest = max(1, pit_start, pit_end, total_laps - pit_start)
+    prefix = {c: _stint_prefix(c, longest, track_length_m, track_deg, total_laps, specs) for c in available}
     for first in available:
         for second in available:
             if require_two and first == second and len(available) > 1:
@@ -84,10 +112,7 @@ def choose_starting_tyre(race_info: Mapping[str, object]) -> str:
             for pit_lap in range(pit_start, max(pit_start, pit_end) + 1):
                 stint1 = pit_lap
                 stint2 = max(1, total_laps - pit_lap)
-                score = (
-                    _stint_score(first, stint1, track_length_m, track_deg, total_laps, specs)
-                    + _stint_score(second, stint2, track_length_m, track_deg, total_laps, specs)
-                )
+                score = prefix[first][stint1] + prefix[second][stint2]
                 if score > best_score:
                     best_score = score
                     best_first = first

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import gc
 import math
 from pathlib import Path
+import warnings
 
 import numpy as np
 
@@ -33,6 +34,7 @@ from .tyre_strategy import (
 )
 
 TRACK_CHECKPOINT = "track.weights.npz"
+STANDALONE_PHASES = frozenset(("practice", "preflight", "official", "qualifying", "quali"))
 
 WHEELBASE_M = 0.33
 CAR_LENGTH_M = 0.58
@@ -89,6 +91,7 @@ class SafetyConfig:
     overtake_pack_guard: bool = True     # overtake only a single car with a 12 m clear lane
     active_overtaking: bool = False      # False: never start a pass (predictive avoidance stays on)
     overtake_strict: bool = False        # pass only non-drifting cars with >= 0.45 m edge room; abort on drift
+    gc_refreeze_ticks: int = 600         # O(1) gc.freeze() every 30 s (0 = off), see drive()
 
 
 def _finite(value, default: float) -> float:
@@ -142,6 +145,7 @@ class Driver:
         self._cnn = None
         self.race_info: dict = {}
         self._pit_lap: int | None = None
+        self._since_freeze = 0
         self._reset_state()
 
     def _reset_state(self) -> None:
@@ -171,6 +175,9 @@ class Driver:
             raise FileNotFoundError(
                 f"Stage exactly one of {ROOKIE_CHECKPOINT} or {TRACK_CHECKPOINT} in {weights_dir}")
         _limit_blas_threads()
+        # A first-time floating-point warning formats its message and reads source lines from disk;
+        # never let that I/O land inside a timed tick.
+        warnings.filterwarnings("ignore", category=RuntimeWarning, module=r"participants")
         if rookie.is_file():
             self._rookie, self._track = RookiePolicy.load(rookie), None
         else:
@@ -183,13 +190,52 @@ class Driver:
         self._warm_up()
         gc.collect()                                         # keep collector pauses out of control ticks
         gc.freeze()
+        # The first timed drive() freezes again, covering what the host allocated after load().
+        self._since_freeze = max(0, self.config.gc_refreeze_ticks - 1)
 
     def _warm_up(self) -> None:
+        """Run every control path once inside the untimed load(): solo phases, then race ticks with
+        radar traffic ahead / alongside / behind, the pit window and pit-lane states, a missing road
+        and the exception fallback. State is reset afterwards, so the first timed action is unchanged."""
         frame = np.full((240, 320, 3), 96, dtype=np.uint8)   # grey road fills the lower image
         frame[:100] = (90, 140, 200)
         for tick in range(3):
             self.drive(Observation(frame, 2.0, tick, "preflight"))
+        try:
+            self._warm_up_race(frame)
+        except Exception:                                    # warm-up must never fail load()
+            pass
         self._reset_state()
+
+    def _warm_up_race(self, frame: np.ndarray) -> None:
+        from simulation.grand_prix.policy import CarState, OpponentReading, RaceSituation
+
+        def car(lon: float, lat: float, closing: float = 0.0) -> OpponentReading:
+            return OpponentReading(valid=True, range_m=math.hypot(lon, lat), longitudinal_m=lon, lateral_m=lat,
+                                   side=1 if lat >= 0 else -1, track_gap_m=lon, closing_speed_mps=closing,
+                                   track_closing_speed_mps=closing, length_m=CAR_LENGTH_M, width_m=CAR_WIDTH_M)
+
+        empty = OpponentReading()
+        layouts = (
+            (car(3.0, 0.0, 1.5), car(0.1, 0.45, -0.2), car(-2.0, -0.4, 1.0), car(8.0, 1.2)),
+            (car(1.2, 0.05, 2.5), car(0.0, -0.40, 0.3), empty, empty),
+            (empty, empty, empty, empty),
+        )
+        tick, previous = 0, None
+        for i, status in enumerate(("none", "requested", "pit_entry", "in_pit_lane", "pit_exit", "unknown_state")):
+            for layout in layouts:
+                situation = RaceSituation(
+                    position=3, lap=2 + i % 2, total_laps=10, gap_ahead_m=3.0, gap_behind_m=2.0, grip_fraction=0.9,
+                    pit_window_open=True, pit_status=status, pit_requested=status != "none",
+                    mandatory_stop_served=False, tyre_compound="medium", tyre_age_laps=1.5, compounds_used=("medium",))
+                state = CarState(damage_fraction=0.2 if i == 3 else 0.0, tyre_wear=0.3 + 0.1 * i,
+                                 track_limit_strikes=i % 3, tyre_compound="medium")
+                self.drive(Observation(frame, 3.0 + 0.5 * (tick % 4), tick, "race", tyre_wear=state.tyre_wear,
+                                       situation=situation, opponents=layout, car_state=state,
+                                       previous_frame=previous))
+                tick, previous = tick + 1, frame
+        self.drive(Observation(np.zeros_like(frame), 2.0, tick, "race"))           # no road visible
+        self.drive(Observation(frame[:10], 2.0, tick + 1, "race"))                 # malformed frame: fallback
 
     def choose_starting_tyre(self, race_info: dict) -> str:
         self.race_info = dict(race_info or {})
@@ -250,6 +296,20 @@ class Driver:
         raise RuntimeError("Driver.load(weights_dir) must be called before drive()")
 
     def drive(self, observation: Observation) -> Action:
+        with np.errstate(all="ignore"):                      # no warning machinery inside a timed tick
+            action = self._drive_guarded(observation)
+        refreeze = self.config.gc_refreeze_ticks
+        if refreeze > 0:
+            self._since_freeze += 1
+            if self._since_freeze >= refreeze:
+                # O(1) list splice: objects alive now (ours or the host worker's) move to the permanent
+                # generation, so no later collection walks them. Bounds every GC pause to ~30 s of
+                # surviving allocations however long the race runs.
+                self._since_freeze = 0
+                gc.freeze()
+        return action
+
+    def _drive_guarded(self, observation: Observation) -> Action:
         try:
             return self._drive(observation)
         except Exception:                                    # the safety layer must never cost the run
@@ -720,6 +780,11 @@ class Driver:
         return limit, low, high, blocker
 
     def _pit(self, observation: Observation, wear: float, compound: str) -> tuple[bool, str | None]:
+        # Standalone sessions (documented phases) never need a stop: a request there only costs a
+        # practice or qualifying lap. Any other phase string, including "race" and unknown labels,
+        # keeps the always-one-stop logic, so a mislabelled race can never skip its mandatory stop.
+        if str(getattr(observation, "phase", "") or "").lower() in STANDALONE_PHASES:
+            return False, None
         situation = getattr(observation, "situation", None)
         if situation is None:
             return False, None
