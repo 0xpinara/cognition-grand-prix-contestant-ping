@@ -10,10 +10,16 @@ Usage:
   python tools/telemetry_report.py TRACE.jsonl.gz --schema     # key inventory + role mapping
   python tools/telemetry_report.py TRACE.jsonl.gz --json       # machine-readable report
   python tools/telemetry_report.py TRACE.jsonl.gz --strict     # exit 2 on any critical issue
+  python tools/telemetry_report.py TRACE.jsonl.gz --brief      # verdict + recommendation + actions only
 Options: --car PING (select our car in multi-car records), --race / --practice,
          --dt 0.05 (control period when no time field exists), --field latency=worker.latency_ms
 
-Exit codes: 0 report produced; 1 unreadable or empty file; 2 critical issue found with --strict.
+Every finding is classified for the candidate decision: SHARED (all candidates affected; switching
+does not help), PACE (same logic at lower pace: A2 -> A2-conservative, A -> B), LOGIC (A2-specific:
+A2 -> A, A2-conservative -> B) or SETUP (field mapping incomplete: fix it, do not switch).
+
+Exit codes: 0 report produced; 1 unreadable or empty file; with --strict: 2 critical issue found,
+3 no telemetry fields recognised (run --schema and pin keys with --field).
 """
 
 from __future__ import annotations
@@ -34,7 +40,15 @@ ID_KEY = re.compile(r"^(name|team|team_name|team_id|id|car|car_id|car_name|drive
                     re.I)
 RECORD_ID_KEY = re.compile(r"^(name|team|team_name|team_id|car|car_id|car_name|driver|driver_name|entry|entry_id|label)$",
                            re.I)
+RECORD_ID_NAMES = frozenset(variant for name in ("name", "team", "team_name", "team_id", "car", "car_id", "car_name",
+                                                 "driver", "driver_name", "entry", "entry_id", "label")
+                            for variant in (name, name.title(), name.upper()))
 EVENT_LIST_KEY = re.compile(r"event|incident|message|log|notice|penalt|flag|warning", re.I)
+CORE_ROLES = ("time", "speed", "steering", "strikes", "contacts", "latency", "pit_request", "pit_stops", "tyre_wear")
+ROLE_HINTS = {"speed": ("speed", "vel"), "steering": ("steer",), "strikes": ("strike", "limit", "track", "excursion"),
+              "contacts": ("contact", "collision", "crash"), "latency": ("lat", "ms", "response", "time"),
+              "pit_request": ("pit",), "pit_stops": ("stop",), "tyre_wear": ("wear", "tyre", "tire"),
+              "time": ("time", "t", "tick", "step")}
 
 # role, include regex, exclude regex, accepted value kinds (first matching role claims a key)
 ROLES = (
@@ -109,11 +123,12 @@ class Table:
 
     def add(self, flat: dict) -> None:
         i = self.n
-        self.n += 1
+        self.n = i + 1
+        cols = self.cols
         for key, value in flat.items():
-            col = self.cols.get(key)
+            col = cols.get(key)
             if col is None:
-                col = self.cols[key] = ([], [])
+                col = cols[key] = ([], [])
             col[0].append(i)
             col[1].append(value)
 
@@ -125,43 +140,50 @@ def _car_id(item: dict) -> str | None:
     return None
 
 
+def _flatten_list(out: dict, prefix: str, value: list, needle: str | None, ambiguous: set[str]) -> None:
+    if value and all(type(item) is dict for item in value):
+        if EVENT_LIST_KEY.search(prefix):
+            kept = [item for item in value if needle is None or _car_id(item) is None
+                    or needle in _car_id(item).casefold()]
+            out[prefix] = [json.dumps(item, default=str)[:300] for item in kept]
+            return
+        ids = [_car_id(item) for item in value]
+        if all(ids):
+            chosen = None
+            if needle is not None:
+                chosen = next((item for item, ident in zip(value, ids) if needle in ident.casefold()), None)
+            elif len(value) == 1:
+                chosen = value[0]
+            if chosen is not None:
+                _flatten_into(out, prefix, chosen, needle, ambiguous)
+            else:
+                ambiguous.update(ids)
+        else:
+            out[prefix] = f"<{len(value)} records>"
+    elif len(value) <= 32 and all(type(item) not in (dict, list) for item in value):
+        out[prefix] = tuple(value)
+    else:
+        out[prefix] = f"<list[{len(value)}]>"
+
+
+def _flatten_into(out: dict, prefix: str, obj: dict, needle: str | None, ambiguous: set[str]) -> None:
+    # JSON-decoded values have exact builtin types, so `type(x) is ...` is safe and much faster.
+    for key, value in obj.items():
+        name = f"{prefix}.{key}" if prefix else (key if type(key) is str else str(key))
+        kind = type(value)
+        if kind is dict:
+            _flatten_into(out, name, value, needle, ambiguous)
+        elif kind is list:
+            _flatten_list(out, name, value, needle, ambiguous)
+        elif kind is str and len(value) > MAX_STRING:
+            out[name] = f"<str[{len(value)}]>"
+        else:
+            out[name] = value
+
+
 def flatten(record: dict, car: str | None, ambiguous: set[str]) -> dict:
     out: dict = {}
-    stack = [("", record)]
-    needle = car.casefold() if car else None
-    while stack:
-        prefix, value = stack.pop()
-        if isinstance(value, dict):
-            for key, item in value.items():
-                stack.append((f"{prefix}.{key}" if prefix else str(key), item))
-        elif isinstance(value, list):
-            if value and all(isinstance(item, dict) for item in value):
-                if EVENT_LIST_KEY.search(prefix):
-                    kept = [item for item in value if needle is None or _car_id(item) is None
-                            or needle in _car_id(item).casefold()]
-                    out[prefix] = [json.dumps(item, default=str)[:300] for item in kept]
-                    continue
-                ids = [_car_id(item) for item in value]
-                if all(ids):
-                    chosen = None
-                    if needle is not None:
-                        chosen = next((item for item, ident in zip(value, ids) if needle in ident.casefold()), None)
-                    elif len(value) == 1:
-                        chosen = value[0]
-                    if chosen is not None:
-                        stack.append((prefix, chosen))
-                    else:
-                        ambiguous.update(ids)
-                else:
-                    out[prefix] = f"<{len(value)} records>"
-            elif len(value) <= 32 and all(not isinstance(item, (dict, list)) for item in value):
-                out[prefix] = tuple(value)
-            else:
-                out[prefix] = f"<list[{len(value)}]>"
-        elif isinstance(value, str) and len(value) > MAX_STRING:
-            out[prefix] = f"<str[{len(value)}]>"
-        else:
-            out[prefix] = value
+    _flatten_into(out, "", record, car.casefold() if car else None, ambiguous)
     return out
 
 
@@ -199,8 +221,7 @@ def load(path: str | Path, car: str | None = None) -> Table:
         if not isinstance(obj, dict):
             table.malformed += 1
             return
-        rid = next((value for key, value in obj.items()
-                    if RECORD_ID_KEY.match(str(key)) and isinstance(value, str)), None)
+        rid = next((obj[key] for key in RECORD_ID_NAMES.intersection(obj) if isinstance(obj[key], str)), None)
         if rid is not None:
             if len(table.record_ids) < 50:
                 table.record_ids.add(rid)
@@ -687,64 +708,184 @@ def analyze(path: str | Path, *, car: str | None = None, overrides: dict[str, st
                               or (isinstance(v, str) and v.strip().lower() in ("nan", "inf", "-inf", "infinity")))
     report["non_finite_actions"] = non_finite
 
-    # issues
-    critical, warning = [], []
+    # issues, each classified for the candidate decision:
+    #   SHARED  affects every candidate equally (same model, code path, host or sim): switching does not help
+    #   PACE    speed-related: same logic at lower pace (A2 -> A2-conservative, A -> B)
+    #   LOGIC   specific to A2's newer logic: older logic (A2 -> A, A2-conservative -> B)
+    #   SETUP   the report itself is incomplete (field mapping): fix the mapping, do not switch
+    critical, warning, actions = [], [], []
+
+    def flag(severity: str, category: str, finding: str, action: str) -> None:
+        (critical if severity == "critical" else warning).append(finding)
+        actions.append({"severity": severity, "category": category, "finding": finding, "action": action})
+
+    to_pace = "speed-related: switch to the same logic at lower pace (A2 -> A2-conservative, A -> B)"
+    shared = "shared by all candidates (same model and code path): switching does not help"
     if total_strikes >= 5:
-        critical.append(f"{total_strikes} track-limit/contact strikes: black flag territory (5)")
+        flag("critical", "PACE", f"{total_strikes} track-limit/contact strikes: black flag territory (5)", to_pace)
     elif total_strikes >= 3:
-        critical.append(f"{total_strikes} track-limit/contact strikes (5 = black flag)")
+        flag("critical", "PACE", f"{total_strikes} track-limit/contact strikes (5 = black flag)", to_pace)
     elif total_strikes:
-        warning.append(f"{total_strikes} track-limit/contact strike(s)")
+        flag("warning", "PACE", f"{total_strikes} track-limit/contact strike(s)",
+             "watch: re-run once; a further strike -> A2 -> A2-conservative")
     if contacts and contacts.get("count"):
-        critical.append(f"{contacts['count']} contact/collision event(s)")
+        flag("critical", "PACE", f"{contacts['count']} contact/collision event(s)",
+             ("contact with traffic: lower pace cuts closing speeds (A2 -> A2-conservative); radar logic is shared "
+              "by all candidates, so also review the radar fixes") if is_race else
+             "wall contact in a solo run is speed-related: A2 -> A2-conservative")
     if latency:
         if latency["max"] is not None and latency["max"] > 100:
-            critical.append(f"latency max {latency['max']} ms exceeds the 100 ms practice deadline")
+            flag("critical", "SHARED", f"latency max {latency['max']} ms exceeds the 100 ms practice deadline",
+                 f"{shared}; check host load, then report to the organizers")
         elif latency["max"] is not None and latency["max"] > 50:
-            critical.append(f"latency max {latency['max']} ms exceeds the 50 ms race deadline")
+            flag("critical", "SHARED", f"latency max {latency['max']} ms exceeds the 50 ms race deadline",
+                 f"{shared}; check host load, then report to the organizers")
         elif latency["p99"] is not None and latency["p99"] > 25:
-            warning.append(f"latency p99 {latency['p99']} ms above 25 ms")
+            flag("warning", "SHARED", f"latency p99 {latency['p99']} ms above 25 ms", f"{shared}; monitor")
     for key, value in summary_latency.items():
         if "max" in key.lower() and isinstance(value, (int, float)):
             limit = value * (1000.0 if key.lower().endswith("_s") else 1.0)
             if limit > 50 and not latency:
-                critical.append(f"{key} = {value} exceeds the 50 ms race deadline")
+                flag("critical", "SHARED", f"{key} = {value} exceeds the 50 ms race deadline",
+                     f"{shared}; check host load, then report to the organizers")
     if timeouts and timeouts.get("count"):
-        critical.append(f"{timeouts['count']} timeout/deadline miss(es)")
+        flag("critical", "SHARED", f"{timeouts['count']} timeout/deadline miss(es)",
+             f"{shared}; a worker timeout closes the process: escalate to the organizers")
     if events.get("timeout", {}).get("count") and not (timeouts and timeouts.get("count")):
-        warning.append(f"{events['timeout']['count']} timeout-like event message(s)")
+        flag("warning", "SHARED", f"{events['timeout']['count']} timeout-like event message(s)",
+             f"{shared}; read the messages")
     if damage and damage["max"] is not None:
         if damage["max"] >= 1.0:
-            critical.append(f"damage reached {damage['max']}")
+            flag("critical", "PACE", f"damage reached {damage['max']}",
+                 "damage comes from contacts/excursions at speed: A2 -> A2-conservative")
         elif damage["max"] >= 0.7:
-            warning.append(f"high damage {damage['max']}")
+            flag("warning", "PACE", f"high damage {damage['max']}",
+                 "damage comes from contacts/excursions at speed: consider A2 -> A2-conservative")
+    strike_times = [e["t_s"] for info in (strikes, contacts) if info for e in info.get("events", [])
+                    if e.get("t_s") is not None]
     long_stalls = [s for s in stalls if not s["launch"] and s["duration_s"] and s["duration_s"] > 3.0]
     if long_stalls:
-        warning.append(f"{len(long_stalls)} stall(s) longer than 3 s (first at {long_stalls[0]['start_s']} s)")
+        first = long_stalls[0]
+        after_strike = any(first["start_s"] - 3.0 <= ts <= first["start_s"] + 1.0 for ts in strike_times)
+        if after_strike:
+            flag("warning", "PACE", f"{len(long_stalls)} stall(s) longer than 3 s (first at {first['start_s']} s)",
+                 "stall follows a strike/contact (car stuck after an excursion): A2 -> A2-conservative")
+        else:
+            flag("warning", "SHARED", f"{len(long_stalls)} stall(s) longer than 3 s (first at {first['start_s']} s)",
+                 f"no strike nearby: perception/no-road crawl or sim issue, {shared}; inspect the stall times")
+    # possible stopped-car pass (A2 waits 6 s, or 18 s while pitting, then creeps round at <= 1 m/s)
+    if speed_mask.sum() >= 2 and np.isfinite(steer_all).any():
+        for stall in long_stalls:
+            if stall["duration_s"] < 5.5:
+                continue
+            end = stall["start_s"] + stall["duration_s"]
+            window = (t > end) & (t <= end + 2.0) & np.isfinite(speed_all) & np.isfinite(steer_all)
+            if window.sum() >= 5 and 0.3 <= np.median(speed_all[window]) <= 1.3 \
+                    and np.median(np.abs(steer_all[window])) > 0.25:
+                flag("warning", "LOGIC", f"possible stopped-car pass manoeuvre after the stall at {stall['start_s']} s",
+                     "A2-only logic: if nothing was stopped ahead, the pass misfired -> A2 -> A (A2-conservative -> B)")
+                break
     if steering and steering["unstable"]:
-        warning.append("steering oscillation (see worst 2 s windows)")
+        flag("warning", "PACE", "steering oscillation (see worst 2 s windows)",
+             "oscillation grows with speed: A2 -> A2-conservative if it coincides with strikes")
     if non_finite:
-        critical.append(f"{non_finite} non-finite or missing action value(s)")
+        flag("critical", "SHARED", f"{non_finite} non-finite or missing action value(s)",
+             "every PING candidate clips its outputs the same way: check the worker/recording, do not switch")
     if completed == 0:
         if first_request is not None:
-            (critical if is_race else warning).append("pit requested but no completed stop")
+            flag("critical" if is_race else "warning", "SHARED", "pit requested but no completed stop",
+                 "all candidates request the stop the same way from the first pit-window lap: check the pit status "
+                 "transitions and pit lane (sim side); switching does not help")
         else:
-            (critical if is_race else warning).append("never pitted: a car that never pits scores zero")
+            flag("critical" if is_race else "warning", "SHARED", "never pitted: a car that never pits scores zero",
+                 "check whether the pit window opened; every PING candidate requests the stop from its first lap "
+                 "(the stock template driver never pits: never deploy it)")
+    if completed > 1:
+        flag("warning", "LOGIC", f"{completed} completed pit stops (one expected)",
+             "A2 makes exactly one stop: repeated stops point at its pit logic -> A2 -> A (A2-conservative -> B)")
+    done_times = []
+    stop_counter = np.isfinite(stops) & (stops >= 1)
+    if stop_counter.any():
+        done_times.append(float(t[int(np.argmax(stop_counter))]))
+    served_flag = np.isfinite(served) & (served > 0.5)
+    if served_flag.any():
+        done_times.append(float(t[int(np.argmax(served_flag))]))
+    if len(changes) > 1 and changes[1]["t_s"] is not None:
+        done_times.append(float(changes[1]["t_s"]))
+    if done_times and requested.any():
+        late = int((requested & (t > min(done_times) + 2.0)).sum())
+        if late:
+            flag("warning", "LOGIC", f"pit requests continued for {late} record(s) after the stop was served",
+                 "A2's request should end once the stop is served -> A2 -> A (A2-conservative -> B)")
     for key, value in terminations.items():
         if value is None:
             continue
         if isinstance(value, bool):
             if value and FAILURE_FLAG_KEY.search(key):
-                critical.append(f"{key} = True")
+                category = "PACE" if re.search(r"black|disqualif|dsq", key, re.I) else "SHARED"
+                flag("critical", category, f"{key} = True", to_pace if category == "PACE" else
+                     f"read the termination reason; {shared} unless it follows strikes")
             continue
         text = str(value)
         termination_like = re.search(ROLES[-2][1], key.lower()) is not None
         if FAILURE_STATUS.search(text) or (termination_like and not OK_TERMINATION.search(text)):
-            critical.append(f"final {key} = {text!r}")
+            if re.search(r"black|disqualif|dsq|track.?limit|contact|collision|crash", text, re.I):
+                flag("critical", "PACE", f"final {key} = {text!r}", to_pace)
+            elif re.search(r"cutoff", text, re.I):
+                flag("critical", "SHARED", f"final {key} = {text!r}",
+                     "lap longer than the practice cutoff: not a race risk if there were no strikes or stalls "
+                     "(the race has no 130 s cap); all candidates share the model's pace profile")
+            else:
+                flag("critical", "SHARED", f"final {key} = {text!r}",
+                     f"worker/sim termination: {shared}; read the reason and escalate if it is a worker error")
     for name in ("black_flag", "retired", "error"):
         if events.get(name, {}).get("count"):
-            critical.append(f"{events[name]['count']} '{name}' event message(s)")
+            category = "PACE" if name == "black_flag" else "SHARED"
+            flag("critical", category, f"{events[name]['count']} '{name}' event message(s)",
+                 to_pace if category == "PACE" else f"{shared}; read the messages")
+
+    matched_core = [role for role in CORE_ROLES if role in roles]
+    missing_core = [role for role in CORE_ROLES if role not in roles]
+    suggestions = {}
+    for role in missing_core:
+        hints = ROLE_HINTS.get(role, ())
+        keys = [k for k in table.cols if k not in roles.values()
+                and any(h == k.lower().split(".")[-1] or (len(h) > 2 and h in k.lower()) for h in hints)]
+        if keys:
+            suggestions[role] = sorted(keys, key=lambda k: -len(table.cols[k][0]))[:3]
+    report["coverage"] = {"matched_core": matched_core, "missing_core": missing_core, "suggestions": suggestions}
+    if len(matched_core) <= 1:
+        overrides_hint = " ".join(f"--field {role}=<key>" for role in ("speed", "steering", "strikes", "latency",
+                                                                      "pit_request"))
+        actions.insert(0, {"severity": "warning", "category": "SETUP",
+                           "finding": f"no telemetry fields recognised (matched: {matched_core or 'none'})",
+                           "action": f"run --schema, then pin keys: {overrides_hint}; do not switch candidates "
+                                     "on this report"})
+
+    pace_critical = any(a["category"] == "PACE" and a["severity"] == "critical" for a in actions)
+    pace_warning = any(a["category"] == "PACE" and a["severity"] == "warning" for a in actions)
+    logic = any(a["category"] == "LOGIC" for a in actions)
+    shared_critical = any(a["category"] == "SHARED" and a["severity"] == "critical" for a in actions)
+    if len(matched_core) <= 1:
+        recommendation = "UNKNOWN: fix the field mapping first (--schema, --field); keep the current candidate"
+    elif pace_critical and logic:
+        recommendation = "switch to the older logic at lower pace: A2 -> B (A2-conservative -> B)"
+    elif pace_critical:
+        recommendation = "switch to the same logic at lower pace: A2 -> A2-conservative (A -> B)"
+    elif logic:
+        recommendation = "switch to the older logic: A2 -> A (A2-conservative -> B)"
+    elif shared_critical:
+        recommendation = ("keep the current candidate: the critical issues are shared by all candidates; "
+                          "fix or escalate instead of switching")
+    elif pace_warning:
+        recommendation = "keep, re-run once if time allows; another PACE finding -> A2 -> A2-conservative"
+    else:
+        recommendation = "keep the current candidate"
     report["issues"] = {"critical": critical, "warning": warning}
+    report["actions"] = actions
+    report["recommendation"] = recommendation
+    report["verdict"] = ("UNKNOWN" if len(matched_core) <= 1 else
+                         "CRITICAL" if critical else "WARN" if warning else "CLEAN")
     return report
 
 
@@ -859,8 +1000,38 @@ def render_text(r: dict) -> str:
     issues = r["issues"]
     out.append("-- Potential retirement causes / critical: " + ("; ".join(issues["critical"]) or "none"))
     out.append("-- Warnings: " + ("; ".join(issues["warning"]) or "none"))
-    out.append("VERDICT: " + ("CRITICAL" if issues["critical"] else "WARN" if issues["warning"] else "CLEAN"))
+    coverage = r.get("coverage", {})
+    if coverage.get("missing_core"):
+        hint = "; ".join(f"{role}: {', '.join(keys)}" for role, keys in coverage.get("suggestions", {}).items())
+        out.append(f"-- Unmapped core fields: {', '.join(coverage['missing_core'])}"
+                   + (f" (candidate keys -> {hint})" if hint else "") + "; pin with --field role=key")
+    out += render_actions(r)
     return "\n".join(out)
+
+
+def render_actions(r: dict) -> list[str]:
+    actions = r.get("actions", [])
+    counts = {c: sum(a["category"] == c for a in actions) for c in ("PACE", "LOGIC", "SHARED", "SETUP")}
+    out = ["-- ACTIONS (SHARED = all candidates affected, switching does not help; PACE = same logic at lower "
+           "pace; LOGIC = A2-specific, use older logic):"]
+    for a in sorted(actions, key=lambda a: (a["severity"] != "critical", a["category"])):
+        out.append(f"   [{a['severity']}][{a['category']}] {a['finding']} -> {a['action']}")
+    if not actions:
+        out.append("   none")
+    out.append(f"RECOMMENDATION: {r.get('recommendation', 'n/a')}")
+    out.append(f"VERDICT: {r.get('verdict', 'CLEAN')} ("
+               + ", ".join(f"{k} {v}" for k, v in counts.items() if v) + ")" if actions
+               else f"VERDICT: {r.get('verdict', 'CLEAN')}")
+    return out
+
+
+def render_brief(r: dict) -> str:
+    head = (f"{r['file']}: {r['records']} records, mode {'race' if r['race'] else 'practice'}, "
+            f"strikes {r['strikes']['total']}, completed stops {r['pit']['completed_stops']}")
+    latency = r["latency"]["per_tick"]
+    if latency:
+        head += f", latency p99 {latency['p99']} ms max {latency['max']} ms"
+    return "\n".join([head] + render_actions(r))
 
 
 def _parse_overrides(items: list[str]) -> dict[str, str]:
@@ -878,7 +1049,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("path", type=Path)
     parser.add_argument("--schema", action="store_true", help="print the key inventory and role mapping")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
-    parser.add_argument("--strict", action="store_true", help="exit 2 when any critical issue is found")
+    parser.add_argument("--brief", action="store_true", help="only the verdict, recommendation and actions")
+    parser.add_argument("--strict", action="store_true",
+                        help="exit 2 when any critical issue is found, 3 when no telemetry fields were recognised")
     parser.add_argument("--car", help="substring of our car/team id in multi-car records")
     parser.add_argument("--field", action="append", default=[], help="role=key override (repeatable)")
     mode = parser.add_mutually_exclusive_group()
@@ -896,8 +1069,15 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, EOFError) as error:
         print(f"error: cannot read telemetry: {error}", file=sys.stderr)
         return 1
-    print(json.dumps(report, indent=1, default=str) if args.json else render_text(report))
-    return 2 if args.strict and report["issues"]["critical"] else 0
+    if args.json:
+        print(json.dumps(report, indent=1, default=str))
+    else:
+        print(render_brief(report) if args.brief else render_text(report))
+    if not args.strict:
+        return 0
+    if report["verdict"] == "UNKNOWN":
+        return 3
+    return 2 if report["issues"]["critical"] else 0
 
 
 if __name__ == "__main__":

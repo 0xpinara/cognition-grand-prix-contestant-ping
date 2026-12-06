@@ -25,7 +25,10 @@ parser.add_argument("dataset", type=Path)
 parser.add_argument("weights", type=Path)
 parser.add_argument("--steps", type=int, default=5000)
 parser.add_argument("--shard", default="Silverstone_race_traffic_tyrewear.npz")
+parser.add_argument("--root", type=Path, help="candidate source tree (default: this repository)")
 args = parser.parse_args()
+if args.root is not None:
+    sys.path.insert(0, str(args.root.resolve()))
 
 t0 = time.perf_counter()
 import driver  # noqa: E402

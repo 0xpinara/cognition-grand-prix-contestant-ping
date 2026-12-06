@@ -147,6 +147,54 @@ class TelemetryReportTest(unittest.TestCase):
         self.assertEqual(report["fields"]["latency"], "car.speed_mps")
         self.assertTrue(any("cutoff" in issue for issue in report["issues"]["critical"]))
 
+    def test_actions_classify_pace_shared_and_logic(self):
+        pace = tr.analyze(self.write("pace.jsonl", nested_trace(strikes_at=(100, 200, 300), spike=(300, 4.0))))
+        self.assertTrue(any(a["category"] == "PACE" and a["severity"] == "critical" for a in pace["actions"]))
+        self.assertIn("A2 -> A2-conservative", pace["recommendation"])
+        shared = tr.analyze(self.write("shared.jsonl", nested_trace(strikes_at=(), spike=(300, 72.0))))
+        self.assertEqual({a["category"] for a in shared["actions"]}, {"SHARED"})
+        self.assertIn("keep the current candidate", shared["recommendation"])
+        rows = [{"t": i * 0.05, "lap": 1 + i // 100, "phase": "race", "speed_mps": 4.0, "steering_rad": 0.01,
+                 "latency_ms": 3.0, "pit": {"requested": 100 <= i < 120 or 200 <= i < 220,
+                                            "completed_stops": (i >= 120) + (i >= 220)}} for i in range(300)]
+        logic = tr.analyze(self.write("logic.jsonl", "\n".join(json.dumps(r) for r in rows)))
+        self.assertEqual(logic["pit"]["completed_stops"], 2)
+        findings = [a for a in logic["actions"] if a["category"] == "LOGIC"]
+        self.assertTrue(any("completed pit stops" in a["finding"] for a in findings))
+        self.assertTrue(any("after the stop was served" in a["finding"] for a in findings))
+        self.assertIn("A2 -> A", logic["recommendation"])
+
+    def test_stall_after_strike_is_pace_and_isolated_stall_is_shared(self):
+        def trace(strike_at):
+            return "\n".join(json.dumps({
+                "t": i * 0.05, "phase": "practice", "speed_mps": 0.0 if 200 <= i < 300 else 4.0,
+                "steering_rad": 0.01, "latency_ms": 3.0, "track_limit_strikes": int(strike_at is not None and i >= strike_at),
+                "pit": {"requested": False, "completed_stops": 0}}) for i in range(400))
+        after = tr.analyze(self.write("after.jsonl", trace(195)))
+        isolated = tr.analyze(self.write("isolated.jsonl", trace(None)))
+        stall = lambda r: next(a for a in r["actions"] if "stall" in a["finding"])  # noqa: E731
+        self.assertEqual(stall(after)["category"], "PACE")
+        self.assertEqual(stall(isolated)["category"], "SHARED")
+
+    def test_unrecognised_fields_report_unknown_and_suggest_schema(self):
+        path = self.write("odd.jsonl", "\n".join(json.dumps({"foo": i, "bar": "x"}) for i in range(50)))
+        report = tr.analyze(path)
+        self.assertEqual(report["verdict"], "UNKNOWN")
+        self.assertEqual(report["actions"][0]["category"], "SETUP")
+        code, text = self.run_main(path, "--brief", "--strict")
+        self.assertEqual(code, 3)
+        self.assertIn("--schema", text)
+        self.assertIn("VERDICT: UNKNOWN", text)
+
+    def test_brief_mode_prints_only_verdict_and_actions(self):
+        path = self.write("nested.jsonl.gz", nested_trace(strikes_at=(100, 200, 300)), compress=True)
+        code, text = self.run_main(path, "--brief", "--strict")
+        self.assertEqual(code, 2)
+        self.assertIn("RECOMMENDATION:", text)
+        self.assertIn("[critical][PACE]", text)
+        self.assertNotIn("-- Steering", text)
+        self.assertLess(len(text.splitlines()), 12)
+
     def test_multi_car_records_need_car_selection(self):
         rows = [{"t": i * 0.05, "cars": [{"team": "PING", "speed_mps": 5.0, "steering_rad": 0.01},
                                          {"team": "RIVAL", "speed_mps": 2.0, "steering_rad": -0.01}]}
