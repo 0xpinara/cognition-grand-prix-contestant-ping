@@ -87,7 +87,7 @@ class SafetyConfig:
     traffic_zone_lat_m: float = 2.5
     traffic_decay: float = 0.975        # per tick (~2 s back to clear-air limits)
     overtake_pack_guard: bool = True     # overtake only a single car with a 12 m clear lane
-    active_overtaking: bool = True       # False: never start a pass (predictive avoidance stays on)
+    active_overtaking: bool = False      # False: never start a pass (predictive avoidance stays on)
     overtake_strict: bool = False        # pass only non-drifting cars with >= 0.45 m edge room; abort on drift
 
 
