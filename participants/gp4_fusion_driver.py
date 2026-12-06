@@ -17,6 +17,15 @@ class GP4FusionDriver(Driver):
 
     def __init__(self, config: SafetyConfig | None = None) -> None:
         self._challenger = None
+        if config is None:
+            config = SafetyConfig(
+                pace=1.0,
+                race_pace=1.0,
+                lateral_accel_mps2=5.0,
+                race_lateral_accel_mps2=5.0,
+                max_speed_mps=6.8,
+                race_max_speed_mps=6.8,
+            )
         super().__init__(config)
 
     def load(self, weights_dir: Path | None) -> None:
