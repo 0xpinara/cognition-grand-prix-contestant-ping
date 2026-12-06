@@ -30,43 +30,85 @@ def _ground_pixels(height: int, width: int, hfov_deg=100, pitch_deg=8, camera_he
     return np.clip(rows.astype(int), 0, height - 1), np.clip(cols.astype(int), 0, width - 1), visible
 
 
+@lru_cache(maxsize=4)
+def _ground_bounds(height: int, width: int, hfov_deg=100, pitch_deg=8, camera_height=0.20,
+                   camera_forward=0.0) -> tuple[np.ndarray, np.ndarray]:
+    _, _, visible = _ground_pixels(height, width, hfov_deg, pitch_deg, camera_height, camera_forward)
+    firsts = np.empty(visible.shape[0], dtype=np.float64)
+    lasts = np.empty(visible.shape[0], dtype=np.float64)
+    for idx, in_view in enumerate(visible):
+        hits = np.flatnonzero(in_view)
+        if len(hits):
+            firsts[idx] = _LATERAL[hits[0]]
+            lasts[idx] = _LATERAL[hits[-1]]
+        else:
+            firsts[idx] = math.nan
+            lasts[idx] = math.nan
+    return firsts, lasts
+
+
 def _centerline(frame: np.ndarray, calibration=()) -> tuple[np.ndarray, np.ndarray]:
-    rows, cols, visible = _ground_pixels(*frame.shape[:2], *calibration)
+    h, w = frame.shape[:2]
+    rows, cols, visible = _ground_pixels(h, w, *calibration)
+    firsts, lasts = _ground_bounds(h, w, *calibration)
     samples = frame[rows[:, None], cols].astype(np.int16)
-    red, green, blue = samples.transpose(2, 0, 1)
+    red = samples[:, :, 0]
+    green = samples[:, :, 1]
+    blue = samples[:, :, 2]
     road = visible & (np.abs(red - green) <= 23) & (np.abs(blue - green) <= 26)
     road &= (green >= 14) & (green <= 245)
 
+    n_strips, n_lat = road.shape
+    padded = np.empty((n_strips, n_lat + 2), dtype=bool)
+    padded[:, 0] = False
+    padded[:, -1] = False
+    padded[:, 1:-1] = road
+    transitions = padded[:, 1:] != padded[:, :-1]
+
     centers = []
     previous = 0.0
-    for strip, in_view in zip(road, visible):
-        edges = np.flatnonzero(np.diff(strip, prepend=False, append=False))
-        gaps = edges[2::2] - edges[1:-1:2]
-        join = np.flatnonzero(gaps <= 5)
-        edges = np.delete(edges, np.ravel(np.column_stack((2 * join + 1, 2 * join + 2))))
+    for idx in range(n_strips):
+        edges = np.flatnonzero(transitions[idx])
+        if edges.size == 0:
+            break
+        if edges.size > 2:
+            gaps = edges[2::2] - edges[1:-1:2]
+            join = np.flatnonzero(gaps <= 5)
+            if join.size:
+                mask = np.ones(edges.size, dtype=bool)
+                mask[2 * join + 1] = False
+                mask[2 * join + 2] = False
+                edges = edges[mask]
         lows = _LATERAL[edges[::2]]
         highs = _LATERAL[edges[1::2] - 1]
-        broad = highs - lows >= 0.35
-        lows, highs = lows[broad], highs[broad]
-        if not len(lows):
+        broad = (highs - lows) >= 0.35
+        if not broad.all():
+            lows, highs = lows[broad], highs[broad]
+        if lows.size == 0:
             break
-        gap = np.maximum(lows - previous, previous - highs)
-        index = np.argmin(gap + 0.15 * np.abs((lows + highs) / 2 - previous))
-        if gap[index] > 0.4:
-            break
-        low, high = lows[index], highs[index]
-        first, last = _LATERAL[in_view][[0, -1]]
+        if lows.size == 1:
+            g0 = max(lows[0] - previous, previous - highs[0])
+            if g0 > 0.4:
+                break
+            low, high = float(lows[0]), float(highs[0])
+        else:
+            gap = np.maximum(lows - previous, previous - highs)
+            index = int(np.argmin(gap + 0.15 * np.abs((lows + highs) * 0.5 - previous)))
+            if gap[index] > 0.4:
+                break
+            low, high = float(lows[index]), float(highs[index])
+        first, last = float(firsts[idx]), float(lasts[idx])
         if low == first and high == last:
             minimum_center = high - _HALF_WIDTH
             maximum_center = low + _HALF_WIDTH
-            center = (np.clip(previous, minimum_center, maximum_center)
+            center = (min(maximum_center, max(minimum_center, previous))
                       if minimum_center <= maximum_center else previous)
         elif low == first:
             center = high - _HALF_WIDTH
         elif high == last:
             center = low + _HALF_WIDTH
         else:
-            center = (low + high) / 2
+            center = (low + high) * 0.5
         if centers and abs(center - previous) > 0.65:
             break
         centers.append(center)
