@@ -415,4 +415,18 @@ class TestGP3PredictiveRacecraftAndZeroBlas(unittest.TestCase):
                           situation=sit(lap=2, window=True, served=False, pit_status="pit_exit")))
         self.assertGreaterEqual(policy2._traffic_blend, 0.85)
 
+    def test_active_overtaking_disabled_by_default(self):
+        self.assertFalse(SafetyConfig().enable_active_overtaking)
+
+    def test_pit_guard_blocks_non_race_phases_and_allows_race(self):
+        policy = StubDriver((0.0, 4.0), config=SafetyConfig())
+        s_open = RaceSituation(1, 5, 10, None, None, 1.0, True, "not_required", False, False, "hard", 1.35, ("hard",))
+        for phase in ("practice", "preflight", "official", "qualifying", "q1", "q2", "q3"):
+            act = policy.drive(Observation(np.zeros((240, 320, 3), dtype=np.uint8), 3.0, 0, phase, situation=s_open))
+            self.assertFalse(act.pit_request, f"unexpected pit request in phase={phase}")
+        act_race = policy.drive(Observation(np.zeros((240, 320, 3), dtype=np.uint8), 3.0, 1, "race", situation=s_open))
+        self.assertTrue(act_race.pit_request)
+        self.assertIn(act_race.pit_compound, ("soft", "medium"))
+
+
 

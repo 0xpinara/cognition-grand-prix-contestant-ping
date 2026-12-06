@@ -155,16 +155,47 @@ def _limit_blas_threads():
     if mode is None:
         return
     # The worker imports NumPy before the policy; environment variables are too late.
+    # Cap every loaded BLAS/OpenMP library (NumPy 2 scipy_openblas, NumPy 1.26 openblas, MKL, BLIS, OMP).
+    candidates: set[str] = set()
     bundled_libs = Path(np.__file__).resolve().parents[1] / "numpy.libs"
-    for library in bundled_libs.glob("libscipy_openblas64_*.so"):
+    if bundled_libs.is_dir():
+        for library in bundled_libs.glob("*.so*"):
+            candidates.add(str(library))
+    try:
+        for line in Path("/proc/self/maps").read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 6 and ".so" in parts[-1]:
+                lib_path = parts[-1]
+                low = lib_path.lower()
+                if any(tok in low for tok in ("openblas", "blas", "mkl", "blis", "gomp", "iomp", "omp")):
+                    candidates.add(lib_path)
+    except OSError:
+        pass
+    symbols = (
+        "scipy_openblas_set_num_threads64_",
+        "scipy_openblas_set_num_threads",
+        "openblas_set_num_threads64_",
+        "openblas_set_num_threads",
+        "MKL_Set_Num_Threads",
+        "mkl_set_num_threads",
+        "bli_thread_set_num_threads",
+        "omp_set_num_threads",
+    )
+    for lib_path in sorted(candidates):
         try:
-            set_threads = ctypes.CDLL(str(library), mode=mode).scipy_openblas_set_num_threads64_
-        except (OSError, AttributeError):
+            lib = ctypes.CDLL(lib_path, mode=mode)
+        except OSError:
             continue
-        set_threads.argtypes = (ctypes.c_int,)
-        set_threads.restype = None
-        set_threads(1)
-        return
+        for sym in symbols:
+            fn = getattr(lib, sym, None)
+            if fn is None:
+                continue
+            try:
+                fn.argtypes = (ctypes.c_int,)
+                fn.restype = None
+                fn(1)
+            except Exception:
+                continue
 
 
 class Driver:

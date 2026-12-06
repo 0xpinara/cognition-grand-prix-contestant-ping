@@ -71,6 +71,7 @@ class SafetyConfig:
     pass_creep_mps: float = 0.4
     pass_clearance_m: float = 0.8      # lateral offset of the blocking car we steer towards
     pass_timeout_ticks: int = 240
+    enable_active_overtaking: bool = False  # off by default (G2N-verified: eliminates multi-car overtake collisions)
 
 
 def _finite(value, default: float) -> float:
@@ -138,12 +139,29 @@ class Driver:
         self._warm_up()
         gc.collect()                                         # keep collector pauses out of control ticks
         gc.freeze()
+        gc.disable()
 
     def _warm_up(self) -> None:
+        from simulation.grand_prix.policy import CarState, OpponentReading, RaceSituation
         frame = np.full((240, 320, 3), 96, dtype=np.uint8)   # grey road fills the lower image
         frame[:100] = (90, 140, 200)
         for tick in range(3):
             self.drive(Observation(frame, 2.0, tick, "preflight"))
+        # Warm up radar, track matching, road_edges_near() cache, hazard_risk, and pit logic.
+        opps = (
+            OpponentReading(True, 3.0, 2.9, 0.1, 1, 2.9, 0.5, 0.4, 0.0, 0.58, 0.31),
+            OpponentReading(True, 0.45, 0.05, 0.44, 1, 0.05, 0.0, 0.0, -0.05, 0.58, 0.31),
+            OpponentReading(True, 0.45, 0.05, -0.44, 1, 0.05, 0.0, 0.0, 0.05, 0.58, 0.31),
+            OpponentReading(True, 2.0, -1.8, 0.5, 1, -1.8, 1.0, 0.8, 0.0, 0.58, 0.31),
+        )
+        sit = RaceSituation(3, 3, 10, 2.9, 1.8, 0.92, True, "none", False, False, "medium", 2.0, ("medium",))
+        cs = CarState(0.0, 0.25)
+        for tick in range(3, 6):
+            self.drive(Observation(frame, 4.5, tick, "race", tyre_wear=0.25, situation=sit, opponents=opps, car_state=cs))
+        # Warm up occlusion / no-road fallback path.
+        no_road = np.zeros((240, 320, 3), dtype=np.uint8)
+        no_road[:, :, 0] = 220
+        self.drive(Observation(no_road, 2.0, 6, "race", tyre_wear=0.25, situation=sit, opponents=opps, car_state=cs))
         self._reset_state()
 
     def choose_starting_tyre(self, race_info: dict) -> str:
@@ -332,8 +350,8 @@ class Driver:
         else:
             self._held = 0
 
-        # Track-boundary-aware active overtaking of slower cars on straight sections.
-        if self._pass_side or in_pit or grip < 0.78 or damage >= 0.3 or strikes >= 3:
+        # Track-boundary-aware active overtaking of slower cars on straight sections (off by default).
+        if not cfg.enable_active_overtaking or self._pass_side or in_pit or grip < 0.78 or damage >= 0.3 or strikes >= 3:
             self._overtake_side = 0
             self._overtake_ticks = 0
         elif self._overtake_side:
@@ -685,6 +703,9 @@ class Driver:
         return limit, low, high, blocker
 
     def _pit(self, observation: Observation, wear: float, compound: str) -> tuple[bool, str | None]:
+        phase = str(getattr(observation, "phase", "") or "").lower()
+        if phase in ("practice", "preflight", "official", "qualifying", "q1", "q2", "q3"):
+            return False, None
         situation = getattr(observation, "situation", None)
         if situation is None:
             return False, None
