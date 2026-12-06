@@ -134,3 +134,51 @@ simulator processes measured p99 60 ms, so keep the machine idle when measuring.
 1. As soon as submissions open (23:30), submit option A and run portal practice on Silverstone.
 2. Download the practice telemetry (.jsonl.gz); check strikes, contact, pit events and latency.
 3. If strikes or contact appear, switch the source pin to option B before midnight.
+
+## Investigations on `claude/gp2-next` (after candidates A/B were frozen)
+
+### Camera robustness (gp-sim, pace 1.3, seed 0; `tools/perturb_entry.py`)
+
+| Perturbation | Silverstone | Spa |
+| --- | --- | --- |
+| none (candidate A) | 78.56 s | 91.16 s |
+| darker ×0.65 | 79.09 s | 91.55 s |
+| brighter ×1.35 + 10 | 77.52 s | 90.63 s |
+| warm cast (+18 R, −14 B) | 78.58 s | 91.14 s |
+| cool cast (−14 R, +20 B) | 78.34 s | 91.24 s |
+| Gaussian noise σ = 10 | 79.01 s | 91.57 s |
+| contrast ×0.6 | 79.09 s | 91.59 s |
+| painted car 4.0 m ahead, centred | 78.11 s | 91.12 s |
+| painted car 2.5 m ahead, centred | 78.50 s | 91.10 s |
+| painted car 2.5 m ahead, 0.5 m left | 78.25 s | 91.66 s |
+| painted car 1.5 m ahead, centred (every frame) | 132.53 s | 117.19 s |
+
+All 22 laps valid with 0 excursions. A car close in front shortens the traced road, so the model
+slows down — the intended behaviour; the radar gap logic is separate.
+
+### Teacher grip use on the official tracks (map_reference teacher frames, a_lat = v²·κ)
+
+| Track | straight v | bend v / a_lat p50, p95 | tight v / a_lat p50, p95 |
+| --- | --- | --- | --- |
+| Silverstone | 5.39 | 5.08 / 0.89, 2.01 | 3.72 / 2.47, 3.45 |
+| Spa | 5.40 | 5.24 / 0.89, 2.04 | 3.72 / 2.50, 3.73 |
+| Spielberg | 5.35 | 5.00 / 0.79, 2.02 | 3.56 / 2.58, 3.90 |
+| Zandvoort | 5.28 | 4.89 / 0.84, 2.06 | 3.45 / 2.54, 4.95 |
+
+Candidate A's 1.3 pace with the 5 m/s² cornering cap allows roughly twice the teacher's median
+tight-corner lateral acceleration (still about half of the F1TENTH friction limit, μ ≈ 1.05) and 6.8
+vs 5.4 m/s on straights. Candidate B stays at the teacher's speeds. Watch practice telemetry for
+track-limit strikes before choosing A.
+
+### Candidate A2 = A + two edge-case fixes (this branch)
+
+1. The stopped-car pass was disabled while a pit request was active (from the first lap of the
+   window until the stop is served), so a stopped car before the pit entry could hold us forever.
+   Now the pass waits 18 s instead of 6 s while pitting, but is never disabled.
+2. The pit stop depended on `race_info["mandatory_pit"]`. Organizer rule: a car that never pits
+   scores zero, so one stop on a new compound is now always made; the stop counts as done once
+   `mandatory_stop_served`, two compounds used, or our own compound change confirms it (no repeat
+   stops).
+
+29 unit tests pass (3 new), static check passes, gp-sim seed 0 laps identical to A (Silverstone
+78.56 s, Spielberg 56.00 s, Spa 91.16 s, Zandvoort 59.80 s). Weights unchanged.

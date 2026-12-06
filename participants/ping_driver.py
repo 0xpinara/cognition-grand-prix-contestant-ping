@@ -93,6 +93,8 @@ class Driver:
         self._held = 0
         self._pass_side = 0
         self._pass_ticks = 0
+        self._pit_from: str | None = None
+        self._stop_done = False
 
     # ----------------------------------------------------------------- lifecycle
     def load(self, weights_dir: Path | None) -> None:
@@ -189,10 +191,12 @@ class Driver:
                 if near is not None and near[0] > 0.35:
                     limit = max(limit, cfg.pass_creep_mps)
                 limit = min(limit, cfg.pass_speed_mps)
-        elif (blocker is not None and limit < 0.5 and speed_now < 0.3 and speed_target > 1.0
-              and self._pit_compound is None):
+        elif blocker is not None and limit < 0.5 and speed_now < 0.3 and speed_target > 1.0:
             self._held += 1
-            if self._held >= cfg.stuck_ticks:
+            # While a pit request is active we may be queued in the pit lane: wait 3x longer
+            # (18 s) before passing, but never disable the pass, or a stopped car could hold
+            # us forever before we reach the pits.
+            if self._held >= cfg.stuck_ticks * (3 if self._pit_compound is not None else 1):
                 lat = blocker[1]
                 self._pass_side = -1 if lat > 0.05 else 1 if lat < -0.05 else (1 if steer > 0 else -1)
                 self._pass_ticks = 0
@@ -296,8 +300,13 @@ class Driver:
         except (AttributeError, TypeError, ValueError):
             return False, None
         info = self.race_info
-        must = (bool(info.get("mandatory_pit", True)) and not served) or (
-            bool(info.get("mandatory_two_compounds", True)) and not satisfied)
+        if self._pit_from is not None and compound != self._pit_from:
+            self._stop_done = True                           # compound changed: our stop was served
+        # A car that never pits scores zero, so one stop on a new compound is always made, whatever
+        # race_info says; the stop counts as done once any of the three signals confirms it.
+        done = served or satisfied or self._stop_done
+        must = (not done) or (bool(info.get("mandatory_two_compounds", True))
+                              and not (satisfied or self._stop_done))
         if not must:
             self._pit_compound = None
             return False, None
@@ -318,5 +327,5 @@ class Driver:
                 choice = None
             if choice not in COMPOUNDS or choice == compound:
                 choice = next(c for c in ("hard", "medium", "soft") if c != compound)
-            self._pit_compound = choice
+            self._pit_compound, self._pit_from = choice, compound
         return True, self._pit_compound

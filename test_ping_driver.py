@@ -108,6 +108,19 @@ class RadarTest(unittest.TestCase):
             action = right_blocker.drive(observe([car(1.6, -0.2)], speed=0.0))
         self.assertGreater(action.steering_rad, 0.2)            # car offset right: go round on the left
 
+    def test_pass_still_happens_while_a_pit_request_is_active_after_a_longer_wait(self):
+        policy = StubDriver((0.0, 4.0))
+        policy.choose_starting_tyre(RACE_INFO)
+        blocked = observe([car(1.6, 0.0)], situation=situation(2), speed=0.0)
+        for _ in range(policy.config.stuck_ticks + 1):
+            action = policy.drive(blocked)
+        self.assertTrue(action.pit_request)
+        self.assertEqual(action.steering_rad, 0.0)              # 6 s is not enough while pitting
+        for _ in range(2 * policy.config.stuck_ticks):
+            action = policy.drive(blocked)
+        self.assertLess(action.steering_rad, -0.2)              # 18 s: go round, keep the request
+        self.assertTrue(action.pit_request)
+
     def test_moving_traffic_never_triggers_a_pass(self):
         policy = StubDriver((0.0, 4.0))
         for _ in range(policy.config.stuck_ticks * 2):
@@ -139,6 +152,20 @@ class PitTest(unittest.TestCase):
         self.assertFalse(policy.drive(observe(situation=situation(6, window=False))).pit_request)
         served = situation(6, served=True, compound="hard", used=("medium", "hard"))
         self.assertFalse(policy.drive(observe(situation=served)).pit_request)
+
+    def test_stops_once_even_when_race_info_marks_the_stop_optional(self):
+        policy = StubDriver((0.0, 4.0))
+        policy.choose_starting_tyre({**RACE_INFO, "mandatory_pit": False, "mandatory_two_compounds": False})
+        self.assertTrue(policy.drive(observe(situation=situation(2))).pit_request)
+
+    def test_compound_change_marks_our_stop_done_without_other_flags(self):
+        policy = StubDriver((0.0, 4.0))
+        policy.choose_starting_tyre(RACE_INFO)
+        action = policy.drive(observe(situation=situation(2)))
+        self.assertTrue(action.pit_request)
+        after = situation(3, served=False, compound=action.pit_compound, used=("medium",))
+        self.assertFalse(policy.drive(observe(situation=after)).pit_request)
+        self.assertFalse(policy.drive(observe(situation=situation(5, compound=action.pit_compound))).pit_request)
 
     def test_worn_tyres_trigger_the_stop_before_the_planned_lap(self):
         policy = StubDriver((0.0, 4.0))
