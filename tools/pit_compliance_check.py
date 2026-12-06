@@ -23,13 +23,17 @@ def run(policy_dir, weights):
     frame = np.full((240, 320, 3), 96, dtype=np.uint8)
     frame[:100] = (120, 160, 220)
 
-    def sequence(*, optional=False, window=(2, 9), flag_lag=0, wear_after=0.2, degradation=1.0):
+    def sequence(*, optional=False, window=(2, 9), flag_lag=0, wear_after=0.2, degradation=1.0,
+                 race_info=True, contradictory=False, flicker=False):
         policy = driver.Drive()
         policy.load(weights)
         info = {"total_laps": 10, "pit_window_start_lap": window[0], "pit_window_end_lap": window[1],
                 "mandatory_pit": not optional, "mandatory_two_compounds": not optional,
                 "track_length_m": 470.0, "track_degradation": degradation}
-        start = policy.choose_starting_tyre(info) if hasattr(policy, "choose_starting_tyre") else "medium"
+        if contradictory:
+            info.update(mandatory_pit=False, mandatory_two_compounds=True, pit_window_end_lap=1)
+        start = (policy.choose_starting_tyre(info) if race_info and hasattr(policy, "choose_starting_tyre")
+                 else "medium")
         compound, used, served_at, requests, stops = start, [start], None, [], []
         for lap in range(1, 11):
             in_window = window[0] <= lap <= window[1]
@@ -44,6 +48,11 @@ def run(policy_dir, weights):
                 mandatory_stop_served=flags_served, tyre_compound=compound,
                 compounds_used=tuple(used) if flags_served or not stops else (used[0],),
                 track_degradation=degradation, two_compound_satisfied=flags_served and len(set(used)) >= 2)
+            if flicker and lap == window[0] and not stops:          # one tick reporting a different compound
+                other = next(c for c in ("soft", "medium", "hard") if c != compound)
+                flick = P.RaceSituation(**{**situation.__dict__, "tyre_compound": other})
+                policy.drive(P.Observation(frame, 4.0, 100 * lap - 1, "race", tyre_wear=min(1.0, wear),
+                                           situation=flick, car_state=P.CarState(tyre_wear=min(1.0, wear), tyre_compound=other)))
             action = policy.drive(P.Observation(frame, 4.0, 100 * lap, "race", tyre_wear=min(1.0, wear),
                                                 situation=situation, car_state=P.CarState(tyre_wear=min(1.0, wear))))
             if action.pit_request:
@@ -64,6 +73,10 @@ def run(policy_dir, weights):
         "race_info_optional": sequence(optional=True),
         "high_degradation_worn_after_stop": sequence(wear_after=0.85, degradation=1.6),
         "window_never_opens": sequence(window=(11, 11)),
+        "no_race_info": sequence(race_info=False),
+        "contradictory_race_info": sequence(contradictory=True),
+        "compound_flicker_before_stop": sequence(flicker=True),
+        "flags_lag_2_laps_fresh_tyres": sequence(flag_lag=2, wear_after=0.02),
     }
 
 

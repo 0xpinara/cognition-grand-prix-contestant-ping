@@ -10,10 +10,9 @@ import modal
 HERE = Path(__file__).resolve().parents[1]
 BASE = HERE.parent
 CANDIDATES = {
-    "A3b": BASE / "a3b",
-    "A3bC": BASE / "a3b-conservative",
-    "DEVIN": BASE / "exp" / "tree-DEVIN",
-    "A2": BASE / "gp2-next",
+    "A4": BASE / "a4",
+    "A4C": BASE / "a4-conservative",
+    "NEXT": BASE / "exp" / "tree-NEXT",
 }
 IGNORE = [".git", "**/__pycache__", "**/*.pyc"]
 image = modal.Image.debian_slim(python_version="3.12").pip_install("numpy==2.3.5")

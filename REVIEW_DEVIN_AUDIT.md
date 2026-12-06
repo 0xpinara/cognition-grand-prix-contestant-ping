@@ -49,3 +49,17 @@ track-edge awareness during the stopped-car pass, pit-entry behaviour (not simul
 tyre strategy at high degradation. Dataset inspection (train split) also shows race starts are the
 weakest perception case (steering MAE 0.139 rad, 6.1 % wrong-turn, road ends < 5 m in 66 % of frames)
 and the model exceeds the teacher's 3.2 m/s crash-recovery speed by ~0.8 m/s.
+
+## Review of `devin/audit-next` (49a618d) — basis of final candidate A4
+
+Base: `devin/audit` (184278f), so it does not contain A2/A3/A3b. Independently checked:
+
+| Item | Finding |
+| --- | --- |
+| Compound-flicker pit abort in A3/A3b | **Confirmed real** (A3b's stop slipped to lap 6 in the flicker sequence). audit-next confirms a stop only after 5 consecutive ticks on a new compound or the requested compound on fresh tyres (wear < 0.08) — correct. |
+| Radar-guided occlusion recovery (`_centerline(..., occluders)`) | Only active when radar reports a valid car 0.9–10.5 m ahead; with no cars, features are bit-identical to the previous tracer (0/2,100 mismatches). |
+| Road-bounded passing (`road_edges_near`) | Used only inside the stopped-car pass; picks the side with more visible road and cancels steering toward an edge closer than 0.22 m. |
+| Sign-agnostic `track_gap_m` filter | Adopted (`|track_gap| ≤ radar range`); 0 collisions under all 6 sign conventions. |
+| High-degradation pit split | First stop moves to ~40 % of the race when degradation ≥ 1.5 (still well before the last window lap). |
+| Mandatory pit with contradictory metadata | **Not preserved** — `must` still requires `race_info["mandatory_pit"]`; with the stop marked optional it only pitted on lap 7 when wear crossed the cliff. Fixed in A4. |
+| Unknown `pit_status` | **Treated as on-track** (pass after 3 s). A4: unknown → 18 s; window states ("open", "closed", ...) and on-track states keep 3 s; pit-lane states never pass. |

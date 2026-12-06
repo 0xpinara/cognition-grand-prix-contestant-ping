@@ -285,3 +285,25 @@ Comparison with Devin's candidate on the same checks: DEVIN collides in 4 of 5 b
 `track_gap_m` uses the opposite sign, makes repeated stops when served flags lag (stops on laps 2, 4, 6,
 8), and never pits early when race_info marks the stop optional. A2 lacks the audit fixes (malformed
 radar slot → collision; slower tracer).
+
+## Final candidate A4 (supersedes A3b) — Dec 6 2026, ~00:10 PST
+
+Devin's `devin/audit-next` (`49a618d`) found a real A3/A3b bug: a single-tick compound flicker marked
+the stop as done, so the mandatory stop could be skipped (`tools/pit_compliance_check.py`: A3b's stop
+slipped to lap 6, triggered only by tyre wear). audit-next fixes it (5-tick or fresh-tyre confirmation)
+and adds radar-guided occlusion recovery and road-bounded passing, but again depends on
+`race_info["mandatory_pit"]` and treats unknown `pit_status` as on-track. **A4 = audit-next + always one
+stop + cautious unknown `pit_status` (18 s; window states such as "open" count as on-track)**; A4C = A4 at
+pace 1.0.
+
+| Requirement | A4 | A4C |
+| --- | --- | --- |
+| Unit tests (Devin 45 + 5 new) | 50/50 | 50/50 |
+| Perception without cars vs previous tracer | identical (0 mismatches on 2,100 Godot/perturbed frames) | same |
+| Linux x86 latency (Modal) | policy p99 1.15 ms, max 4.94 ms; round trip max 4.4 ms | p99 1.84, max 7.19 ms |
+| Radar sign conventions | 0 collisions in 30 runs (min gap 0.32 m) | same logic |
+| Pit compliance | one stop in mandatory, race_info optional, no race_info, contradictory race_info, compound flicker, lagging flags with fresh tyres; never outside the window | same |
+| Anonymous source + weights | VERIFIED (Silverstone 78.56 s) | VERIFIED (106.04 s) |
+| Multi-car stress (Devin's harness) | 12/12 PASS (0 collisions, 0 excursions, 0 exceptions); stopped car while pitting recovered in 3.0 s (74.1 m) | — |
+| Quick gate (4 circuits + reverse + chicane + off-centre + painted car) | PASS 8/8, identical to audit-next (Silverstone 78.56, Spielberg 56.00, Spa 91.16, Zandvoort 59.80, SilverstoneRev 78.21, SynthChicane 90.28, off-centre 78.39, painted car 78.50 s); battery: close 3 m cut-in and alongside drift-in remain (shared) | PASS 8/8 (Silverstone 106.04, Spielberg 76.75, Spa 123.43, Zandvoort 79.63 s); 0 battery collisions |
+| Robust tier (9 novel circuits, 4 off-centre starts, 4 camera perturbations) | PASS 17/17 (reversed public circuits, 5 synthetic circuits, ±0.45 m off-centre starts on Silverstone and Spa, dark/warm/noise/painted-car camera) | — |
