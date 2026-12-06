@@ -40,8 +40,8 @@ MAX_SPEED_MPS = 6.8
 
 @dataclass(frozen=True)
 class SafetyConfig:
-    pace: float = 1.3                  # multiplier on the model's target speed in solo phases
-    race_pace: float = 1.2             # multiplier when observation.phase == "race" (traffic)
+    pace: float = 1.0                  # multiplier on the model's target speed in solo phases
+    race_pace: float = 1.0             # multiplier when observation.phase == "race" (traffic)
     lateral_accel_mps2: float = 5.0    # cornering cap at full grip, from commanded curvature
     max_brake_mps2: float = 3.2        # conservative braking decel at full grip for kinematic stopping
     steer_rate_rad: float = 0.15       # max steering change per control tick (20 Hz)
