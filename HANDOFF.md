@@ -6,6 +6,16 @@ Audience: Devin (parallel autonomous engineer) and the PING team. Read this firs
 **GP2 = Silverstone. Submission cutoff: 00:30 PST (confirmed). Portal practice opens before the
 cutoff (check the garage). Qualifying and the race follow the cutoff.**
 
+## 0. Updates since this handoff (branch `claude/gp2-next`)
+
+- **Candidate A2** published as branch `ping-gp2-a2`, commit `c0dd54b92a5e7a2137e5c139c1516782ab39e294`
+  (A + stopped-car pass never disabled while pitting + always one stop). Verified at the pinned revision
+  like A/B (anonymous fetch, HF hash, fresh load from the full HF snapshot, Silverstone lap 78.56 s).
+- **Do not use the stock template driver as a fallback**: it never sends `pit_request`, and a car that never
+  pits scores zero. Fallbacks are A2 → A → B only (see `DECISION.md`).
+- Telemetry analyzer `tools/telemetry_report.py`, experiment harness `tools/exp_harness.py`, synthetic
+  circuits `tools/synth_tracks.py`, renderer geometry check `tools/geometry_check.py`; results in RESULTS.md.
+
 ## 1. Submission fields (both candidates verified remotely, anonymously)
 
 | Field | Candidate A (recommended) | Candidate B (conservative fallback) |

@@ -182,3 +182,63 @@ track-limit strikes before choosing A.
 
 29 unit tests pass (3 new), static check passes, gp-sim seed 0 laps identical to A (Silverstone
 78.56 s, Spielberg 56.00 s, Spa 91.16 s, Zandvoort 59.80 s). Weights unchanged.
+
+## Speed experiments (`tools/exp_harness.py`, `tools/exp_variants.py`) — all compared to the frozen incumbent
+
+Incumbent = candidate A/A2 driver logic (pace 1.3, reactive cornering cap 5 m/s², top speed 6.8 m/s).
+Planner variants keep the learned steering and take speed from a physics plan on the traced road:
+multi-horizon curvature (~1 m spacing to the visible end), a_lat × grip corner limits, braking
+anticipation sqrt(v_c² + 2·b·d), and a speed target for the point where the road leaves the view.
+
+| Variant (public circuits, seed 0) | Valid | Mean lap | Δ vs incumbent (paired) | Steer flips/s |
+| --- | --- | --- | --- | --- |
+| Incumbent | 4/4 | 71.38 s | — | 7.77 |
+| Plan42 (= cv_planner settings: a 4.2, b 3.4, end 1.6) | 4/4 | 97.49 s | +26.12 s | 6.79 |
+| Plan50 (a 5.0, b 4.0) | 4/4 | 87.65 s | +16.27 s | 6.86 |
+| Plan60 (a 6.0, b 4.5) | 4/4 | 80.19 s | +8.81 s | 6.92 |
+| Plan70 (a 7.0, b 5.0) | 4/4 | 76.93 s | +5.55 s | 7.15 |
+| Hyb15_50 / Hyb15_60 (min(model×1.5, plan)) | 4/4 | 87.79 / 80.14 s | +16.41 / +8.76 s | 6.75 / 7.05 |
+| SmoothSteer (rate limit 0.08 rad/tick) | 4/4 | 71.36 s | −0.02 s | 7.62 |
+| Boost60 / Boost80 (max(model×1.3, plan), same 5 m/s² cap), 13 circuits | 13/13 | 68.93 / 68.88 s | −0.06 / −0.11 s | 7.67 / 7.66 |
+
+Verdict: **rejected, keep the incumbent.** Planner speed is slower everywhere: the traced road
+usually leaves the view before 10 m in corners, so the plan brakes for unseen road, and the near-field
+curvature it relies on is noisy (see below). Boosting only where the view is clear stays inside the
+same cornering cap and top speed, so it gains 0.1 % — within seed noise. Further speed must come from
+raising the cap or top speed, which needs official telemetry first (A already runs ~2× the teacher's
+tight-corner lateral acceleration). Steering rate limiting does not change oscillation materially.
+
+## Generalization
+
+### Geometry extraction on official vs public-sim frames (`tools/geometry_check.py`, Silverstone, train split)
+
+| Source | Road found | Median visible road: straight / bend / tight | Full 10 m view: straight / bend / tight | Traced vs true curvature corr. |
+| --- | --- | --- | --- | --- |
+| Godot 320×240 (official renderer) | 100 % | 10.0 / 7.0 / 5.5 m | 52 / 22 / 16 % | 0.46 |
+| public sim 320×240 | 100 % | 10.0 / 9.5 / 7.0 m | 69 / 32 / 25 % | 0.07 |
+| public sim 160×120 (gp-sim default) | 100 % | 9.75 / 9.5 / 5.5 m | 50 / 13 / 14 % | 0.16 |
+
+Road detection transfers fully, but in Godot bends the traced road ends earlier (7.0 vs 9.5 m). The
+model's speed depends on visible distance, so it will be **more cautious in official bends than in
+local tests** — local lap times overstate official pace. Near-field traced curvature is a weak signal
+on both renderers, which is why geometry speed planners underperform.
+
+### Unfamiliar circuits, widths and recovery (incumbent driver, rookie-godot weights)
+
+| Test | Valid |
+| --- | --- |
+| 4 public circuits driven in reverse (corner order and braking zones swapped) | 4/4 (Silverstone 78.21, Spa 91.22, Spielberg 55.88, Zandvoort 53.66 s) |
+| 5 synthetic circuits: wide 2.6 m, narrow 1.45 m, varying 1.4–2.6 m, twisty, chicane (curvature p99 0.38/m) | 5/5 (57.3–90.3 s) |
+| Off-centre, angled starts (±0.45 m lateral, ∓0.25 rad yaw) on all 4 public circuits | 16/16 (lap times within 1.3 s of centred starts) |
+| Camera perturbations and painted cars in view (above) | 22/22 |
+
+None of these circuits or poses were used for training or tuning; the held-out Zandvoort data were not
+used for any of these decisions.
+
+## Official-practice tooling
+
+- `tools/telemetry_report.py`: schema-agnostic analyzer (strikes, contact, steering instability, corner
+  speed, stalls, latency outliers, tyres/damage, pit requests and completed stops, retirement causes,
+  `--schema`, `--json`, `--strict`); 7 tests in `test_telemetry_report.py`.
+- `DECISION.md`: time-boxed procedure for choosing A2 / A / B from practice results. Never fall back to the
+  stock template driver: it never sends `pit_request`, and a car that never pits scores zero.
