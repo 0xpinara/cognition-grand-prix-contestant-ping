@@ -63,15 +63,16 @@ def opp(lon, lat):
                            length_m=0.58, width_m=0.31)
 
 
-class DefaultsAreGP3Test(unittest.TestCase):
-    def test_new_flags_default_off(self):
+class CandidateDefaultsTest(unittest.TestCase):
+    """GP4 conservative fallback (G4C): SafetyConfig defaults of this candidate branch (the dev branch keeps every GP4 flag off)."""
+    EXPECTED = {"pace": 1.0, "race_pace": 1.0, "lateral_accel_mps2": 5.0, "race_lateral_accel_mps2": 5.0, "max_speed_mps": 6.8, "race_max_speed_mps": 6.8, "vis_end_speed_mps": 4.5, "vis_brake_mps2": 6.0, "vis_straight_steer_rad": 0.06, "hazard_gating": True, "radar_dt_gate": True}
+
+    def test_candidate_defaults(self):
         cfg = SafetyConfig()
-        self.assertEqual(cfg.understeer_k, 0.0)
-        self.assertEqual(cfg.vis_end_speed_mps, 0.0)
-        self.assertFalse(cfg.racing_line)
-        self.assertFalse(cfg.hazard_gating)
+        for key, value in self.EXPECTED.items():
+            self.assertEqual(getattr(cfg, key), value, key)
         self.assertFalse(cfg.miss_recovery)
-        self.assertFalse(cfg.radar_dt_gate)
+        self.assertFalse(cfg.racing_line)
 
 
 class UndersteerCapTest(unittest.TestCase):

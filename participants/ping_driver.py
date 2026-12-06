@@ -45,9 +45,9 @@ MAX_SPEED_MPS = 6.8
 
 @dataclass(frozen=True)
 class SafetyConfig:
-    pace: float = 1.5                  # multiplier on the model's target speed in solo phases
-    race_pace: float = 1.3             # multiplier when observation.phase == "race" (traffic)
-    lateral_accel_mps2: float = 7.0    # cornering cap at full grip, from commanded curvature
+    pace: float = 1.0                  # multiplier on the model's target speed in solo phases
+    race_pace: float = 1.0             # multiplier when observation.phase == "race" (traffic)
+    lateral_accel_mps2: float = 5.0    # cornering cap at full grip, from commanded curvature
     max_brake_mps2: float = 3.2        # conservative braking decel at full grip for kinematic stopping
     steer_rate_rad: float = 0.15       # max steering change per control tick (20 Hz)
     headway_s: float = 0.6             # following time gap to a car in our path
@@ -67,9 +67,9 @@ class SafetyConfig:
     pass_clearance_m: float = 0.8      # lateral offset of the blocking car we steer towards
     pass_timeout_ticks: int = 240
     # GP3 performance options; the defaults reproduce candidate A4 exactly.
-    max_speed_mps: float = 8.0           # top speed in solo phases (practice/qualifying)
-    race_max_speed_mps: float = 7.2      # top speed when observation.phase == "race"
-    race_lateral_accel_mps2: float = 6.0 # 0: same as lateral_accel_mps2
+    max_speed_mps: float = 6.8           # top speed in solo phases (practice/qualifying)
+    race_max_speed_mps: float = 6.8      # top speed when observation.phase == "race"
+    race_lateral_accel_mps2: float = 5.0 # 0: same as lateral_accel_mps2
     adaptive_lat: bool = False           # scale the cornering cap by steering stability and visibility
     boost: bool = False                  # raise speed toward a visible-geometry plan when the road is clear
     boost_lat_mps2: float = 6.0
@@ -108,10 +108,10 @@ class SafetyConfig:
     # the trace ends closer than vis_range_m (a hairpin after a straight shrinks the trace to 2-4 m while
     # the car is still straight, so the braking happens before turn-in instead of braking while turning,
     # which spins the single-track car). 0 = off (GP3 primary exactly).
-    vis_end_speed_mps: float = 0.0
+    vis_end_speed_mps: float = 4.5
     vis_brake_mps2: float = 6.0
     vis_range_m: float = 6.0
-    vis_straight_steer_rad: float = 0.0  # > 0: only while |steering| is below this (approach on a straight)
+    vis_straight_steer_rad: float = 0.06 # > 0: only while |steering| is below this (approach on a straight)
     # Devin's GP4 racecraft guards (devin/gp4-racecraft 145e0f2), ported behind flags (off = GP3 primary):
     # hazard_gating: the conservative traffic envelope also engages on low grip (< 0.72), worn tyres
     # (> 0.65), damage (>= 0.20), two or more track-limit strikes (three race breaches = penalty), no
@@ -120,9 +120,9 @@ class SafetyConfig:
     # with hazard_gating, engages the envelope for ~6 ticks plus its decay. GP4 tests: no robustness gain
     # under injected misses and +8.5 % lap time, so candidates leave it off.
     # radar_dt_gate: the opponent-track matching gate scales with the tick gap (a car moves further).
-    hazard_gating: bool = False
+    hazard_gating: bool = True
     miss_recovery: bool = False
-    radar_dt_gate: bool = False
+    radar_dt_gate: bool = True
 
 
 def _finite(value, default: float) -> float:
