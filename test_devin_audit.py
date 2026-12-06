@@ -406,13 +406,28 @@ class TestGP3PredictiveRacecraftAndZeroBlas(unittest.TestCase):
         self.assertGreater(policy._traffic_blend, 0.5)
 
     def test_adaptive_pace_drops_for_worn_tyres_and_pit_merge(self):
+        # Official Godot fresh hard tyres have grip_fraction ~0.865 -> must keep full clear-air pace
+        policy_fresh = StubDriver((0.0, 5.0), config=SafetyConfig())
+        policy_fresh.drive(obs([], speed=5.0, tick=1,
+                               situation=sit(lap=1, window=False, served=False, grip=0.865)))
+        self.assertEqual(policy_fresh._traffic_blend, 0.0)
+        # Genuinely degraded grip (<0.72) drops immediately to traffic-safe envelope
         policy = StubDriver((0.0, 5.0), config=SafetyConfig())
         policy.drive(obs([], speed=5.0, tick=1,
-                         situation=sit(lap=5, window=False, served=True, grip=0.75)))
+                         situation=sit(lap=5, window=False, served=True, grip=0.58)))
         self.assertEqual(policy._traffic_blend, 1.0)
         policy2 = StubDriver((0.0, 5.0), config=SafetyConfig())
         policy2.drive(obs([], speed=5.0, tick=1,
                           situation=sit(lap=2, window=True, served=False, pit_status="pit_exit")))
         self.assertGreaterEqual(policy2._traffic_blend, 0.85)
+
+    def test_no_pit_request_in_practice_or_when_not_required(self):
+        policy = StubDriver((0.0, 4.0))
+        prac_obs = Observation(np.zeros((24, 32, 3), dtype=np.uint8), 4.0, 0, "practice",
+                               situation=sit(lap=1, window=True, served=False, pit_status="not_required"))
+        self.assertFalse(policy.drive(prac_obs).pit_request)
+        a_nr = policy.drive(obs([], speed=4.0, tick=1,
+                                situation=sit(lap=2, window=True, served=False, pit_status="not_required")))
+        self.assertFalse(a_nr.pit_request)
 
 

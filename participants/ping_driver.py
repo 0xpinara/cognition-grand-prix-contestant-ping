@@ -53,6 +53,7 @@ class SafetyConfig:
     grip_vmax: bool = True                       # scale top speed by sqrt(grip) on worn tyres / low grip
     traffic_hold_ticks: int = 25                 # 1.25 s hysteresis hold after hazard clears
     traffic_release_rate: float = 0.035          # ~1.4 s smooth ramp back to clear-air pace
+    enable_overtake: bool = False                # off by default: prevents edge-pinning in bends (seed 2026)
     max_brake_mps2: float = 3.2                  # conservative braking decel at full grip for kinematic stopping
     steer_rate_rad: float = 0.15       # max steering change per control tick (20 Hz)
     headway_s: float = 0.6             # following time gap to a car in our path
@@ -136,14 +137,17 @@ class Driver:
         else:
             self._rookie, self._track = None, load_track_policy(track)
         self._warm_up()
-        gc.collect()                                         # keep collector pauses out of control ticks
-        gc.freeze()
+        gc.collect()                                         # eliminate cyclic GC stop-the-world pauses
+        gc.freeze()                                          # during control ticks (refcounting still frees)
+        gc.disable()
 
     def _warm_up(self) -> None:
         frame = np.full((240, 320, 3), 96, dtype=np.uint8)   # grey road fills the lower image
         frame[:100] = (90, 140, 200)
+        road_edges_near(frame)
         for tick in range(3):
             self.drive(Observation(frame, 2.0, tick, "preflight"))
+        self.drive(Observation(frame, 2.0, 3, "race"))
         self._reset_state()
 
     def choose_starting_tyre(self, race_info: dict) -> str:
@@ -275,7 +279,8 @@ class Driver:
         # after stuck_ticks; a positively identified pit-lane/box state never passes; any unknown
         # state is not assumed safe and waits 6x stuck_ticks (18 s), so it cannot deadlock either.
         on_track = pit_status in ("none", "", "track", "on_track", "racing", "requested", "queued", "pending",
-                                  "open", "closed", "window_open", "window_closed", "available", "unavailable")
+                                  "open", "closed", "window_open", "window_closed", "available", "unavailable",
+                                  "not_required")
         in_pit = (not on_track) and any(word in pit_status for word in (
             "lane", "box", "servic", "pitting", "in_pit", "entry", "entering", "exit"))
         pass_wait = cfg.stuck_ticks * (1 if on_track else 6)
@@ -332,8 +337,8 @@ class Driver:
         else:
             self._held = 0
 
-        # Track-boundary-aware active overtaking of slower cars on straight sections.
-        if self._pass_side or in_pit or grip < 0.78 or damage >= 0.3 or strikes >= 3:
+        # Track-boundary-aware active overtaking (opt-in via cfg.enable_overtake).
+        if not cfg.enable_overtake or self._pass_side or in_pit or grip < 0.78 or damage >= 0.3 or strikes >= 3:
             self._overtake_side = 0
             self._overtake_ticks = 0
         elif self._overtake_side:
@@ -432,8 +437,9 @@ class Driver:
         # Environmental / state hazards: degraded grip, worn tyres, damage, strikes, pit merge, visibility.
         if not road_visible:
             return 1.0
-        if grip < 0.88:
-            risk = max(risk, min(1.0, (0.88 - grip) / 0.10))
+        # Official Godot fresh hard tyres start at grip_fraction ~0.865; only treat <0.72 as degraded.
+        if grip < 0.72:
+            risk = max(risk, min(1.0, (0.72 - grip) / 0.12))
         if wear > 0.60:
             risk = max(risk, min(1.0, (wear - 0.60) / 0.20))
         if damage >= 0.15 or strikes >= 2 or self._pass_side != 0 or self._overtake_side != 0:
@@ -685,8 +691,12 @@ class Driver:
         return limit, low, high, blocker
 
     def _pit(self, observation: Observation, wear: float, compound: str) -> tuple[bool, str | None]:
+        if getattr(observation, "phase", "race") != "race":
+            return False, None
         situation = getattr(observation, "situation", None)
         if situation is None:
+            return False, None
+        if str(getattr(situation, "pit_status", "") or "").lower() == "not_required":
             return False, None
         try:
             window = bool(situation.pit_window_open)
