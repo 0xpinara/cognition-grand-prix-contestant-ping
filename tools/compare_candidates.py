@@ -30,6 +30,10 @@ PY = sys.executable
 TIERS = {
     "quick": [dict(track=t) for t in ("Silverstone", "Spielberg", "Spa", "Zandvoort", "SilverstoneRev", "SynthChicane")]
     + [dict(track="Silverstone", start="0.45:-0.25"), dict(track="Silverstone", perturb="car25")],
+    "robust": [dict(track=t) for t in ("SilverstoneRev", "SpaRev", "SpielbergRev", "ZandvoortRev", "SynthChicane",
+                                       "SynthNarrow", "SynthTwisty", "SynthVarying", "SynthWide")]
+    + [dict(track=t, start=st) for t in ("Silverstone", "Spa") for st in ("0.45:-0.25", "-0.45:0.25")]
+    + [dict(track="Silverstone", perturb=p) for p in ("dark", "warm", "noise", "car25")],
     "full": [dict(track=t, seed=s) for t in ("Silverstone", "Spielberg", "Spa", "Zandvoort") for s in (0, 1)]
     + [dict(track=t) for t in ("SilverstoneRev", "SpaRev", "SpielbergRev", "ZandvoortRev", "SynthChicane",
                                "SynthNarrow", "SynthTwisty", "SynthVarying", "SynthWide")]
@@ -71,6 +75,7 @@ def main():
     parser.add_argument("--dataset", type=Path, default=REPO.parent / "grand-prix-driving-dataset-expanded (1)")
     parser.add_argument("--synth-dir", type=Path, default=REPO.parent / "synth-tracks")
     parser.add_argument("--out", type=Path, default=REPO.parent / "exp" / f"compare-{time.strftime('%H%M%S')}")
+    parser.add_argument("--skip-latency", action="store_true", help="robustness-only runs on a busy machine")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     trees = args.out / "trees"
@@ -103,8 +108,11 @@ def main():
             static = last_json(out) or {}
             r["static_ok"] = bool(static.get("ok")) and code == 0
             r["static_problems"] = static.get("problems", [err.strip()[-300:]])
-            code, out, err = sh([PY, str(TOOLS / "bench_latency.py"), str(args.dataset), str(c["weights"]),
-                                 "--root", str(c["tree"]), "--steps", "2000"])
+            if args.skip_latency:
+                code, out, err = 0, "{}", "skipped"
+            else:
+                code, out, err = sh([PY, str(TOOLS / "bench_latency.py"), str(args.dataset), str(c["weights"]),
+                                     "--root", str(c["tree"]), "--steps", "2000"])
             bench = last_json(out) or {}
             r["latency"] = {"policy": bench.get("policy_ms"), "round_trip": bench.get("emulated_round_trip_ms"),
                             "first_step_ms": bench.get("first_step_ms"), "error": None if bench else err.strip()[-300:]}
@@ -121,7 +129,7 @@ def main():
         def run_lap(job):
             c, lap = job
             cmd = [PY, "-I", str(TOOLS / "lap_runner.py"), "--policy-dir", str(c["tree"]), "--weights", str(c["weights"]),
-                   "--track", lap["track"], "--seed", str(lap.get("seed", 0)), "--start", lap.get("start", "0:0"),
+                   "--track", lap["track"], "--seed", str(lap.get("seed", 0)), f"--start={lap.get('start', '0:0')}",
                    "--perturb", lap.get("perturb", "none"), "--synth-dir", str(args.synth_dir)]
             code, out, err = sh(cmd, timeout=1200)
             row = last_json(out) or {"valid": False, "reason": f"runner error: {err.strip()[-200:]}"}
@@ -160,7 +168,7 @@ def main():
             reasons.append("unit tests fail")
         if not r["static_ok"]:
             reasons.append("static check fails")
-        if not policy or policy.get("p99", 99) > 5 or policy.get("max", 99) > 25:
+        if not args.skip_latency and (not policy or policy.get("p99", 99) > 5 or policy.get("max", 99) > 25):
             reasons.append("latency gate")
         new_collisions = [k for k in collisions if not (ref_safety.get(k) or {}).get("collision")]
         if new_collisions:
