@@ -5,7 +5,7 @@ and then ``drive(observation)`` every control tick. Stage exactly one of ``rooki
 (preferred) or ``track.weights.npz`` in the weights repository.
 """
 
-from participants.ping_driver import Driver
+from participants.gp4_fusion_driver import GP4FusionDriver
 
-Drive = Driver
+Drive = GP4FusionDriver
 drive = Drive()

@@ -45,7 +45,7 @@ def situation(lap, window=True, served=False, compound="medium", used=("medium",
 
 class AbiTest(unittest.TestCase):
     def test_entry_point_loads_rookie_checkpoint_and_returns_action(self):
-        self.assertIs(driver.Drive, Driver)
+        self.assertTrue(issubclass(driver.Drive, Driver))
         with TemporaryDirectory() as directory:
             weights = np.zeros((_COEFFICIENTS, 2))
             weights[0, 1] = 3.0
