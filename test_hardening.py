@@ -151,6 +151,47 @@ class BehaviourNeutralHardeningTest(unittest.TestCase):
         self.assertEqual([w for w in caught if issubclass(w.category, RuntimeWarning)], [])
 
 
+class NoImportInsideTimedTicksTest(unittest.TestCase):
+    """GP2's race was lost by one 51.7 ms reply; a first np.median() call imports numpy.ma (6-25 ms)."""
+
+    def test_fresh_worker_imports_nothing_while_driving_a_race(self):
+        import subprocess
+        import sys as _sys
+        code = r"""
+import math, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+import numpy as np
+from participants.ping_driver import Driver
+from participants.rookie_policy import _COEFFICIENTS, _FEATURES, Policy
+from simulation.grand_prix.policy import CarState, Observation, OpponentReading, RaceSituation
+d = tempfile.mkdtemp()
+w = np.zeros((_COEFFICIENTS, 2)); w[0, 1] = 3.0
+Policy(np.zeros(_FEATURES), np.ones(_FEATURES), w).save(Path(d) / "rookie.weights.npz")
+drv = Driver(); drv.load(Path(d))
+road = np.full((240, 320, 3), (40, 140, 40), dtype=np.uint8); road[:100] = (90, 140, 200)
+for row in range(110, 240):
+    half = 12 + int((row - 110) * 1.15); road[row, 160 - half:160 + half] = (96, 96, 96)
+before = set(sys.modules)
+for tick in range(80):
+    cars = (OpponentReading(valid=True, range_m=0.5, longitudinal_m=0.1, lateral_m=0.42 - 0.002 * tick, side=1,
+                            closing_speed_mps=0.2, length_m=0.58, width_m=0.31),
+            OpponentReading(valid=True, range_m=2.0, longitudinal_m=2.0, lateral_m=0.0, side=1, track_gap_m=2.0,
+                            closing_speed_mps=1.0, length_m=0.58, width_m=0.31), OpponentReading(), OpponentReading())
+    sit = RaceSituation(position=2, lap=3, total_laps=10, gap_ahead_m=None, gap_behind_m=None, grip_fraction=0.9,
+                        pit_window_open=True, pit_status="none" if tick < 40 else "pit_lane", pit_requested=False,
+                        mandatory_stop_served=False, tyre_compound="medium", compounds_used=("medium",))
+    drv.drive(Observation(road, 3.0, tick, "race", situation=sit, opponents=cars,
+                          car_state=CarState(tyre_wear=0.3), previous_frame=road if tick else None))
+print(sorted(set(sys.modules) - before))
+"""
+        out = subprocess.run([_sys.executable, "-I", "-c", code, str(Path(__file__).resolve().parent)],
+                             capture_output=True, text=True,
+                             cwd=str(Path(__file__).resolve().parent), env={"PATH": "/usr/bin:/bin"}, timeout=300)
+        self.assertEqual(out.returncode, 0, out.stderr[-500:])
+        self.assertEqual(out.stdout.strip().splitlines()[-1], "[]")
+
+
 class StandalonePitGuardTest(unittest.TestCase):
     def _request(self, phase):
         from participants.ping_driver import Driver as D

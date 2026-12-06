@@ -4,6 +4,7 @@ from functools import lru_cache
 import math
 
 import numpy as np
+import numpy.ma  # noqa: F401  np.median() imports numpy.ma lazily on its first call: 6-25 ms inside a timed tick
 
 from simulation.grand_prix.policy import Action, Observation
 

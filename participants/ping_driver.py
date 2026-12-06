@@ -215,6 +215,14 @@ class Driver:
                                    side=1 if lat >= 0 else -1, track_gap_m=lon, closing_speed_mps=closing,
                                    track_closing_speed_mps=closing, length_m=CAR_LENGTH_M, width_m=CAR_WIDTH_M)
 
+        # Road between grass so road_edges_near() finds edges and runs its np.median() path, which the
+        # alongside evasion and stopped-car pass reach for the first time only in a race.
+        road = np.full_like(frame, (40, 140, 40))
+        road[:100] = (90, 140, 200)
+        for row in range(110, frame.shape[0]):
+            half = 12 + int((row - 110) * 1.15)
+            road[row, 160 - half:160 + half] = (96, 96, 96)
+        road_edges_near(road)
         empty = OpponentReading()
         layouts = (
             (car(3.0, 0.0, 1.5), car(0.1, 0.45, -0.2), car(-2.0, -0.4, 1.0), car(8.0, 1.2)),
@@ -230,10 +238,10 @@ class Driver:
                     mandatory_stop_served=False, tyre_compound="medium", tyre_age_laps=1.5, compounds_used=("medium",))
                 state = CarState(damage_fraction=0.2 if i == 3 else 0.0, tyre_wear=0.3 + 0.1 * i,
                                  track_limit_strikes=i % 3, tyre_compound="medium")
-                self.drive(Observation(frame, 3.0 + 0.5 * (tick % 4), tick, "race", tyre_wear=state.tyre_wear,
+                self.drive(Observation(road, 3.0 + 0.5 * (tick % 4), tick, "race", tyre_wear=state.tyre_wear,
                                        situation=situation, opponents=layout, car_state=state,
                                        previous_frame=previous))
-                tick, previous = tick + 1, frame
+                tick, previous = tick + 1, road
         self.drive(Observation(np.zeros_like(frame), 2.0, tick, "race"))           # no road visible
         self.drive(Observation(frame[:10], 2.0, tick + 1, "race"))                 # malformed frame: fallback
 
