@@ -43,9 +43,9 @@ MAX_SPEED_MPS = 6.8
 
 @dataclass(frozen=True)
 class SafetyConfig:
-    pace: float = 1.5                  # multiplier on the model's target speed in solo phases
-    race_pace: float = 1.3             # multiplier when observation.phase == "race" (traffic)
-    lateral_accel_mps2: float = 7.0    # cornering cap at full grip, from commanded curvature
+    pace: float = 1.0                  # multiplier on the model's target speed in solo phases
+    race_pace: float = 1.0             # multiplier when observation.phase == "race" (traffic)
+    lateral_accel_mps2: float = 5.0    # cornering cap at full grip, from commanded curvature
     max_brake_mps2: float = 3.2        # conservative braking decel at full grip for kinematic stopping
     steer_rate_rad: float = 0.15       # max steering change per control tick (20 Hz)
     headway_s: float = 0.6             # following time gap to a car in our path
@@ -65,9 +65,9 @@ class SafetyConfig:
     pass_clearance_m: float = 0.8      # lateral offset of the blocking car we steer towards
     pass_timeout_ticks: int = 240
     # GP3 performance options; the defaults reproduce candidate A4 exactly.
-    max_speed_mps: float = 8.0           # top speed in solo phases (practice/qualifying)
-    race_max_speed_mps: float = 7.2      # top speed when observation.phase == "race"
-    race_lateral_accel_mps2: float = 6.0 # 0: same as lateral_accel_mps2
+    max_speed_mps: float = 6.8           # top speed in solo phases (practice/qualifying)
+    race_max_speed_mps: float = 6.8      # top speed when observation.phase == "race"
+    race_lateral_accel_mps2: float = 5.0 # 0: same as lateral_accel_mps2
     adaptive_lat: bool = False           # scale the cornering cap by steering stability and visibility
     boost: bool = False                  # raise speed toward a visible-geometry plan when the road is clear
     boost_lat_mps2: float = 6.0
